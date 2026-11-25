@@ -18,7 +18,6 @@ use super::{
     AnyWindowHandle, NSAccessibility, Root, appkit_window, descendant, find_node, labels_of,
     nodes_of, open_sized, send, shell, signed_in, tree,
 };
-use crate::ui::theme::{Choice, Colourway, Hue, Settings, Themes};
 
 /// Run the scenes and end the process: `0` if they pass.
 pub(super) fn run(cx: &mut App) {
@@ -97,48 +96,21 @@ fn dialog_open(handle: WindowHandle<Root>, cx: &mut App) -> bool {
     !nodes_of(&tree(handle, cx), "Dialog").is_empty()
 }
 
-/// Reset colours and Done sit at the card's foot, below the window on the
-/// short one. Pressing them must still reset and close, not click the void.
+/// Done sits at the card's foot, below the window on the short one.
+/// Pressing it must still close, not click the void.
 async fn settings_controls(cx: &AsyncApp) {
     let (handle, _harness) = guard(|| {
         cx.update(|cx| {
             let (handle, harness) = short_window(cx);
-            Themes::set_colourway(Colourway::Abyss, cx);
-            let defaults = Settings::default();
-            let moved = Choice {
-                hue: Hue::all().next().unwrap(),
-                ..defaults.night
-            };
-            Themes::set(
-                Settings {
-                    night: moved,
-                    ..defaults
-                },
-                cx,
-            );
-            assert_ne!(Themes::settings(cx), defaults);
             handle.update(cx, Root::toggle_appearance).unwrap();
             find_node(&tree(handle, cx), "Dialog", "Settings");
             let window = window_frame(handle, cx);
-            for label in ["Reset colours", "Done"] {
-                assert!(
-                    !within(window, frame(handle, cx, label)),
-                    "{label} is in view: the scene needs a shorter window"
-                );
-            }
+            assert!(
+                !within(window, frame(handle, cx, "Done")),
+                "Done is in view: the scene needs a shorter window"
+            );
             (handle, harness)
         })
-    });
-    press(handle, cx, "Reset colours").await;
-    guard(|| {
-        cx.update(|cx| {
-            assert_eq!(
-                Themes::settings(cx),
-                Settings::default(),
-                "pressing Reset colours out of view did not reset"
-            );
-            assert!(dialog_open(handle, cx), "the press closed Settings");
-        });
     });
     press(handle, cx, "Done").await;
     guard(|| {

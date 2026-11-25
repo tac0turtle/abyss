@@ -31,7 +31,7 @@ use crate::chat::sends::Echo;
 use crate::chat::{ChatShell, Composer, Pane, Row, copy, format, list as chat_list, topics};
 use crate::ui::a11y;
 use crate::ui::mark::mark;
-use crate::ui::theme::{self, Depth, Side, Theme, Themes};
+use crate::ui::theme::{self, Side, Theme, Themes};
 
 /// The chat shell's key context: Escape here returns to the opened row.
 pub(super) const KEY_CONTEXT: &str = "ChatShell";
@@ -66,11 +66,6 @@ fn palette(side: Side, theme: &Theme) -> Palette {
     }
 }
 
-/// Tone tracks age: the depth of something dated `unix`.
-pub(super) fn depth_of(unix: i64, now: i64, tz: &TimeZone) -> Depth {
-    Depth::from_days(format::days_ago(unix, now, tz))
-}
-
 pub(super) fn chat_shell(
     session: &Session,
     theme: &Theme,
@@ -92,18 +87,8 @@ pub(super) fn chat_shell(
 }
 
 fn sidebar(session: &Session, theme: &Theme, cx: &mut Context<'_, Root>) -> Div {
-    let list = &session.shell.list;
-    let rows = list.rows();
-    let shown = list.shown();
+    let shown = session.shell.list.shown();
     let body = sidebar_list(session, theme, cx);
-    // Below the last chat the column keeps that chat's tone, so the list
-    // reads as one descent with no lighter gap under it.
-    let floor = rows
-        .last()
-        .and_then(|&row| row_date(&session.shell, row))
-        .map_or(Depth::NOW, |date| {
-            depth_of(date, format::now(), &format::local_tz())
-        });
     let title = sidebar_title(shown, theme, cx);
     // After a core stop nothing can load: no Retry (round 37).
     let retry = (session.shell.list.gave_up() && !session.shell.is_stopped())
@@ -115,15 +100,15 @@ fn sidebar(session: &Session, theme: &Theme, cx: &mut Context<'_, Root>) -> Div 
         .relative()
         .flex()
         .flex_col()
-        .bg(theme.surface(floor))
-        .text_color(theme.text_on(floor))
+        .bg(theme.surface)
+        .text_color(theme.text)
         .child(
             div()
                 .p_3()
                 .flex()
                 .justify_between()
                 .items_baseline()
-                .bg(theme.surface(Depth::NOW))
+                .bg(theme.surface)
                 .text_color(theme.text)
                 .child(title)
                 .child(
@@ -276,7 +261,7 @@ fn chat_rows(
         .map(|(&row, ix)| {
             let selected = marked == Some(row);
             let Some(key) = RowKey::of(row) else {
-                return pending_row(shell, row, (&tz, now), theme, cx);
+                return pending_row(shell, row, theme, cx);
             };
             let handle = nav.sidebar.get(key, cx);
             if nav.take_pending(key) {
@@ -295,7 +280,6 @@ fn chat_rows(
                         inline: shell.inline_of(id),
                         time: format::list_time(chat.last_date, now, &tz),
                         now,
-                        depth: depth_of(chat.last_date, now, &tz),
                         handle,
                     };
                     row.render(window, theme, cx).when(selected, selected_row)
@@ -311,11 +295,8 @@ fn chat_rows(
                     };
                     inline_topic(topic, (&tz, now), &focus, theme, cx)
                 }
-                SidebarRow::MoreTopics { forum } => {
-                    let depth = forum_depth(shell, forum, now, &tz);
-                    more_row(depth, &handle, window, theme, cx)
-                }
-                SidebarRow::TopicsPending { .. } => pending_row(shell, row, (&tz, now), theme, cx),
+                SidebarRow::MoreTopics { .. } => more_row(&handle, window, theme, cx),
+                SidebarRow::TopicsPending { .. } => pending_row(shell, row, theme, cx),
             }
         })
         .collect()
@@ -329,16 +310,14 @@ fn inline_topic(
     theme: &Theme,
     cx: &mut Context<'_, Root>,
 ) -> Stateful<Div> {
-    let (tz, now) = clock;
     let id = ("inline-topic", u64::from(topic.id.get().cast_unsigned()));
-    let depth = depth_of(topics::activity(topic), now, tz);
     let mark = if focus.selected {
-        theme.row_mark(depth).into()
+        theme.accent.into()
     } else {
         transparent_black()
     };
     let row = topic_row(topic, id.into(), clock, focus, theme, cx);
-    inline_band(row, theme.text_on(depth), mark).when(focus.selected, selected_row)
+    inline_band(row, theme.text, mark).when(focus.selected, selected_row)
 }
 
 /// Marks the selected row for tests, which look it up by this name.
@@ -351,14 +330,12 @@ fn selected_row(row: Stateful<Div>) -> Stateful<Div> {
 fn pending_row(
     shell: &ChatShell,
     row: SidebarRow,
-    (tz, now): (&TimeZone, i64),
     theme: &Theme,
     cx: &mut Context<'_, Root>,
 ) -> Stateful<Div> {
-    let SidebarRow::TopicsPending { forum } = row else {
+    let SidebarRow::TopicsPending { .. } = row else {
         return empty_row(0);
     };
-    let depth = forum_depth(shell, forum, now, tz);
     let countdown = shell
         .topics()
         .and_then(|l| l.countdown(cx.background_executor().now()));
@@ -366,30 +343,7 @@ fn pending_row(
     let band = div()
         .id("topics-pending")
         .child(quiet("topics-status", text, theme).text_xs());
-    inline_band(band, theme.text_on(depth), transparent_black()).bg(theme.surface(depth))
-}
-
-/// When a sidebar row's thing last changed, for its tone: a chat's last
-/// message, a topic's activity. Rows without one sit at the surface.
-fn row_date(shell: &ChatShell, row: SidebarRow) -> Option<i64> {
-    match row {
-        SidebarRow::Chat(id)
-        | SidebarRow::MoreTopics { forum: id }
-        | SidebarRow::TopicsPending { forum: id } => shell.list.get(id).map(|c| c.last_date),
-        SidebarRow::Topic { topic, .. } => shell
-            .topics()
-            .and_then(|l| l.get(topic))
-            .map(topics::activity),
-        SidebarRow::Archive(_) => None,
-    }
-}
-
-/// The tone of a forum's More and pending rows: the forum row's own.
-fn forum_depth(shell: &ChatShell, forum: ChatId, now: i64, tz: &TimeZone) -> Depth {
-    shell
-        .list
-        .get(forum)
-        .map_or(Depth::NOW, |c| depth_of(c.last_date, now, tz))
+    inline_band(band, theme.text, transparent_black()).bg(theme.surface)
 }
 
 /// A row whose chat or topic no longer resolves: blank for the one frame
@@ -400,7 +354,7 @@ fn empty_row(ix: usize) -> Stateful<Div> {
 
 /// An inline row under the pane's forum (plan section 17.3): as tall as a
 /// chat row, so the sidebar stays a uniform list, indented by the avatar's
-/// width, with a chat row's selection rule (`mark`: the theme's `row_mark`, or nothing).
+/// width, with a chat row's selection rule (`mark`: the accent, or nothing).
 fn inline_band(row: Stateful<Div>, ink: Rgba, mark: Hsla) -> Stateful<Div> {
     row.w_full()
         .h(px(CHAT_ROW_HEIGHT))
@@ -416,13 +370,12 @@ fn inline_band(row: Stateful<Div>, ink: Rgba, mark: Hsla) -> Stateful<Div> {
 /// "More topics": the full list shows in the pane. From a topic, it goes
 /// back to the list; on the list itself, it does nothing more.
 fn more_row(
-    depth: Depth,
     handle: &FocusHandle,
     window: &Window,
     theme: &Theme,
     cx: &mut Context<'_, Root>,
 ) -> Stateful<Div> {
-    let ink = theme.text_on(depth);
+    let ink = theme.text;
     let band = a11y::tracked("more-topics", Role::Button, copy::MORE_TOPICS, handle)
         .cursor_pointer()
         .child(quiet("more-label", copy::MORE_TOPICS, theme).text_xs())
@@ -430,7 +383,7 @@ fn more_row(
     let band = a11y::on_activate_in(band, cx, |root, window, cx| {
         root.with_session(|s, cx| s.more_topics(window, cx), cx);
     });
-    inline_band(band, ink, transparent_black()).bg(theme.surface(depth))
+    inline_band(band, ink, transparent_black()).bg(theme.surface)
 }
 
 /// The main list's entry for the archive: opens it in the sidebar.
@@ -441,7 +394,7 @@ fn archive_row(
     theme: &Theme,
     cx: &mut Context<'_, Root>,
 ) -> Stateful<Div> {
-    let (surface, ink) = (theme.surface(Depth::NOW), theme.text_on(Depth::NOW));
+    let (surface, ink) = (theme.surface, theme.text);
     let label = copy::archive_row_label(entry.chats, entry.unread);
     let row = a11y::row("archive-row", label, handle)
         .w_full()
@@ -479,7 +432,7 @@ fn archive_row(
                     .truncate(),
             ),
     )
-    .children(a11y::ring(handle, window, theme.focus_on(Depth::NOW)))
+    .children(a11y::ring(handle, window, theme.text))
 }
 
 struct ChatRow<'a> {
@@ -489,8 +442,6 @@ struct ChatRow<'a> {
     inline: Option<Inline>,
     time: SharedString,
     now: i64,
-    /// How far the chat has sunk: its surface darkens with its age.
-    depth: Depth,
     handle: FocusHandle,
 }
 
@@ -508,9 +459,9 @@ impl ChatRow<'_> {
     fn render(self, window: &Window, theme: &Theme, cx: &mut Context<'_, Root>) -> Stateful<Div> {
         let chat = self.chat;
         let id = chat.id;
-        let (surface, ink) = (theme.surface(self.depth), theme.text_on(self.depth));
+        let (surface, ink) = (theme.surface, theme.text);
         let mark: Hsla = if self.selected {
-            theme.row_mark(self.depth).into()
+            theme.accent.into()
         } else {
             transparent_black()
         };
@@ -541,7 +492,7 @@ impl ChatRow<'_> {
                     .min_w_0()
                     .truncate(),
             )
-            .children(unread_badge(chat, theme.badge(self.depth)));
+            .children(unread_badge(chat, theme.badge()));
         let row = a11y::row(chat_row_id(id), label, &self.handle)
             .aria_selected(self.selected)
             .w_full()
@@ -568,7 +519,7 @@ impl ChatRow<'_> {
                 .child(title)
                 .child(preview),
         )
-        .children(a11y::ring(&self.handle, window, theme.focus_on(self.depth)));
+        .children(a11y::ring(&self.handle, window, ink));
         let root = cx.weak_entity();
         super::folder_menu::trigger(row, &chat.title, &self.handle, move |at, window, cx| {
             root.update(cx, |root, cx| {
@@ -665,12 +616,8 @@ fn chat_pane(session: &Session, theme: &Theme, cx: &mut Context<'_, Root>) -> An
         Pane::Empty | Pane::Thread(_) => pane_header(chat, theme).into_any_element(),
     };
     let window = session.shell.window();
-    // Above the oldest loaded message the pane keeps that message's tone.
-    let oldest = session.shell.row(0).map_or(Depth::NOW, |r| {
-        depth_of(r.date(), format::now(), &format::local_tz())
-    });
     let body = match placeholder(&session.shell) {
-        None => history(session, theme.text_on(oldest), cx),
+        None => history(session, theme.text, cx),
         Some(text) => centered()
             .child(quiet("history-status", text, theme))
             .into_any_element(),
@@ -691,8 +638,8 @@ fn chat_pane(session: &Session, theme: &Theme, cx: &mut Context<'_, Root>) -> An
                 .flex_1()
                 .min_h_0()
                 .relative()
-                .bg(theme.surface(oldest))
-                .text_color(theme.text_on(oldest))
+                .bg(theme.surface)
+                .text_color(theme.text)
                 .child(body)
                 .children(detached.then(|| jump_button(theme, cx)))
                 .children(
@@ -846,7 +793,7 @@ pub(super) fn retry_button(
     })
 }
 
-/// A control that floats over panes of any depth and over messages: a ring
+/// A control that floats over panes and over messages: a ring
 /// in `on_accent` keeps its edge showing over whatever is beneath, where the
 /// accent alone might match it (colourways plan, section 2).
 fn floating(control: Stateful<Div>, theme: &Theme) -> Stateful<Div> {
@@ -964,11 +911,9 @@ fn message_row(
             &theme,
         )
     });
-    // Each row carries the tone of its own age, so history darkens upward.
-    let depth = depth_of(row.date(), format::now(), &ctx.tz);
     let divider = shell
         .divider_before(ix)
-        .then(|| unread_divider(theme.text_on(depth), &theme));
+        .then(|| unread_divider(theme.text, &theme));
     let content = match row {
         Row::Message(m) => {
             let reply = m
@@ -984,8 +929,8 @@ fn message_row(
         .py_1()
         .flex()
         .flex_col()
-        .bg(theme.surface(depth))
-        .text_color(theme.text_on(depth))
+        .bg(theme.surface)
+        .text_color(theme.text)
         .children(start)
         .children(separator)
         .children(divider)

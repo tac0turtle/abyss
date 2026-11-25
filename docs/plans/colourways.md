@@ -2,6 +2,8 @@
 
 Status: **v5.1, reviewed clean** (2026-11-19). v2 to v5 applied review rounds 1 to 4; round 5 found no P0 to P2 findings, and v5.1 applies its P3s (GPT-6 Astra and Gemini 4 Neon; section 9). Amends the colour section of [brand/brand.md](../brand/brand.md), decided in the 2026-11-16 workshop.
 
+**Superseded in part (2026-11-25):** only Ultramarine and Sky remain. The abyss colourway, the later Fern, Violet, Ember and Graphite colourways, the accent hue and the `theme` file were removed to keep the app small. [brand/brand.md](../brand/brand.md) describes what ships.
+
 ## 0. Decisions (owner, 2026-11-19)
 
 1. **Revisit the brand.** abyss gains colourways in the structure Telegram and Signal use: a neutral background and a saturated fill on the user's own messages. Two brand rules are amended (section 5) rather than kept: "No Telegram visual DNA" and "No accent colour".

@@ -106,14 +106,6 @@ fn settings(handle: WindowHandle<Root>, cx: &mut App) {
     assert_focus(&tree(handle, cx), "Sky");
     assert_eq!(Themes::colourway(cx), Colourway::Sky);
     assert_radio(handle, cx, "Sky", Toggled::True);
-    find_node(&tree(handle, cx), "RadioGroup", "Accent hue");
-    assert_radio(handle, cx, "Accent hue, Rose, 5 degrees", Toggled::False);
-    Themes::set_colourway(Colourway::Abyss, cx);
-    let abyss = tree(handle, cx);
-    find_node(&abyss, "RadioGroup", "Night hue");
-    find_node(&abyss, "RadioGroup", "Day tint");
-    assert_radio(handle, cx, "Night hue, Cyan, 215 degrees", Toggled::True);
-    assert_radio(handle, cx, "Day tint, 100 percent", Toggled::True);
     assert_native_role(handle, cx, "Open System Settings", "AXButton");
     assert_native_role(handle, cx, "Dock badge", "AXCheckBox");
     assert_switch(

@@ -158,7 +158,7 @@ impl CacheLocation {
 }
 
 /// The app's directory in Application Support, under the root from
-/// [`support_dir`]: the one place its path is built. The theme, colourway,
+/// [`support_dir`]: the one place its path is built. The colourway,
 /// sidebar and Keychain-preference files live in it, and the real cache below
 /// it.
 pub(crate) fn app_dir() -> Option<PathBuf> {

@@ -13,7 +13,7 @@ use super::{Root, session::Session};
 use crate::chat::copy;
 use crate::chat::list::{ChatList, Shown, Tab};
 use crate::ui::a11y;
-use crate::ui::theme::{self, Depth, Theme};
+use crate::ui::theme::{self, Theme};
 
 /// Narrow: wide enough for the built-in names; longer folder titles end
 /// in an ellipsis.
@@ -94,7 +94,7 @@ pub(super) fn rail(session: &Session, theme: &Theme, cx: &mut Context<'_, Root>)
         .h_full()
         .flex()
         .flex_col()
-        .bg(theme.surface(Depth::NOW))
+        .bg(theme.surface)
         .text_color(theme.text)
         .border_r_1()
         .border_color(theme.rule(theme.text, 0.08))

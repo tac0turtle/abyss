@@ -1,6 +1,5 @@
-//! Settings: the colourway and its colours: under abyss the user's hue and
-//! tint for night and for day, elsewhere an accent hue (`docs/brand/brand.md`,
-//! `docs/plans/colourways.md`).
+//! Settings: the colourway (`docs/brand/brand.md`,
+//! `docs/plans/colourways.md`), notifications and secret storage.
 //! The app behind the panel is the preview; a choice applies and saves as it
 //! is made.
 
@@ -8,19 +7,15 @@ pub(super) mod notifications;
 
 use gpui::{
     AnyElement, App, Context, Div, FontWeight, KeyDownEvent, MouseButton, Rgba, Role, SharedString,
-    Stateful, Window, div, prelude::*, px, transparent_black,
+    Stateful, Window, div, prelude::*, px,
 };
 
-use super::view::{button, muted};
+use super::view::button;
 use super::{DismissOverlay, Root};
-use crate::ui::theme::{self, Choice, Colourway, Depth, Hue, Mode, Settings, Theme, Themes, Tint};
+use crate::ui::theme::{self, Colourway, Mode, Theme, Themes};
 use crate::ui::{a11y, a11y::FocusDirection, copy};
 
 const PANEL_WIDTH: f32 = 580.;
-const LABEL_WIDTH: f32 = 40.;
-const CHIP_HEIGHT: f32 = 26.;
-const HUE_CHIP_WIDTH: f32 = 15.;
-const TINT_CHIP_WIDTH: f32 = 44.;
 const COLOURWAY_SWATCH_WIDTH: f32 = 120.;
 const COLOURWAY_SWATCH_HEIGHT: f32 = 44.;
 /// How much of the app shows through behind the panel.
@@ -30,13 +25,12 @@ const VEIL: f32 = 0.6;
 pub(super) fn panel(
     theme: &Theme,
     showing: Mode,
-    settings: Settings,
     root: &Root,
     window: &Window,
     cx: &mut Context<'_, Root>,
 ) -> AnyElement {
     let focus = &root.appearance_focus;
-    let card = settings_card(theme, showing, settings, root, cx);
+    let card = settings_card(theme, showing, root, cx);
     focus.group.enter_after_draw(window, cx);
     div()
         .id("settings-backdrop")
@@ -45,7 +39,7 @@ pub(super) fn panel(
         .left_0()
         .size_full()
         .occlude()
-        .bg(theme::faded(theme.surface(Depth::NOW), VEIL))
+        .bg(theme::faded(theme.surface, VEIL))
         .flex()
         .justify_center()
         .items_center()
@@ -60,7 +54,6 @@ pub(super) fn panel(
 fn settings_card(
     theme: &Theme,
     showing: Mode,
-    settings: Settings,
     root: &Root,
     cx: &mut Context<'_, Root>,
 ) -> Stateful<Div> {
@@ -68,18 +61,6 @@ fn settings_card(
     let focus = &root.appearance_focus;
     let scroll = focus.scroll.clone();
     let notifications = notifications::Options::of(root);
-    let abyss = (colourway == Colourway::Abyss).then(|| {
-        let sections = Mode::ALL.map(|mode| mode_section(mode, showing, settings, theme));
-        div()
-            .flex()
-            .flex_col()
-            .gap_4()
-            .child(note("abyss-colour-note", copy::APPEARANCE_NOTE, theme))
-            .children(sections)
-    });
-    let accent = colourway
-        .takes_accent()
-        .then(|| accent_section(colourway, showing, settings, theme));
     focus
         .group
         .frame(a11y::labelled(
@@ -105,7 +86,7 @@ fn settings_card(
         .rounded(px(theme::RADIUS))
         .border_1()
         .border_color(theme.line(theme.text))
-        .bg(theme.surface(Depth::NOW))
+        .bg(theme.surface)
         .debug_selector(|| "settings-panel".to_owned())
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(
@@ -117,12 +98,10 @@ fn settings_card(
             a11y::heading("appearance-title", copy::APPEARANCE, 2).font_weight(FontWeight::MEDIUM),
         )
         .child(note("colourway-note", copy::COLOURWAY_NOTE, theme))
-        .child(colourway_row(colourway, showing, settings, theme))
-        .children(abyss)
-        .children(accent)
+        .child(colourway_row(colourway, showing, theme))
         .child(notifications::section(notifications, theme, cx))
         .child(storage_section(theme, cx))
-        .child(footer(colourway, theme, cx))
+        .child(footer(theme, cx))
         .child(focus.group.end())
 }
 
@@ -130,11 +109,6 @@ fn colourway_name(colourway: Colourway) -> &'static str {
     match colourway {
         Colourway::Ultramarine => copy::ULTRAMARINE,
         Colourway::Sky => copy::SKY,
-        Colourway::Fern => copy::FERN,
-        Colourway::Violet => copy::VIOLET,
-        Colourway::Ember => copy::EMBER,
-        Colourway::Graphite => copy::GRAPHITE,
-        Colourway::Abyss => copy::ABYSS_COLOURWAY,
     }
 }
 
@@ -142,20 +116,15 @@ pub(super) fn colourway_id(colourway: Colourway) -> &'static str {
     match colourway {
         Colourway::Ultramarine => "colourway-ultramarine",
         Colourway::Sky => "colourway-sky",
-        Colourway::Fern => "colourway-fern",
-        Colourway::Violet => "colourway-violet",
-        Colourway::Ember => "colourway-ember",
-        Colourway::Graphite => "colourway-graphite",
-        Colourway::Abyss => "colourway-abyss",
     }
 }
 
 /// The colourways on offer, each shown as its own-message fill on its
 /// surface in the mode showing. The chosen one is marked by a ring in the
 /// text color and a heavier label, never by color alone.
-fn colourway_row(chosen: Colourway, showing: Mode, settings: Settings, theme: &Theme) -> Radios {
+fn colourway_row(chosen: Colourway, showing: Mode, theme: &Theme) -> Radios {
     let swatches = Colourway::ALL.map(|colourway| {
-        let looks = Theme::new(showing, colourway, settings);
+        let looks = Theme::new(showing, colourway);
         let selected = colourway == chosen;
         let outline = if selected || theme.has_increased_contrast() {
             looks.text
@@ -199,123 +168,8 @@ fn colourway_sample(looks: &Theme, outline: Rgba) -> Div {
         .rounded(px(theme::RADIUS))
         .border_2()
         .border_color(outline)
-        .bg(looks.surface(Depth::NOW))
+        .bg(looks.surface)
         .child(div().w(px(48.)).h(px(14.)).rounded_full().bg(looks.own))
-}
-
-fn mode_name(mode: Mode) -> &'static str {
-    match mode {
-        Mode::Night => copy::NIGHT,
-        Mode::Day => copy::DAY,
-    }
-}
-
-/// One mode's two rows of choices.
-fn mode_section(mode: Mode, showing: Mode, settings: Settings, theme: &Theme) -> Div {
-    let name = mode_name(mode);
-    let spoken = if mode == showing {
-        format!("{name}, {}", copy::IN_USE)
-    } else {
-        name.to_owned()
-    };
-    let heading = a11y::heading_for(SharedString::from(format!("{name}-title")), spoken, 3)
-        .flex()
-        .gap_2()
-        .items_baseline()
-        .child(div().font_weight(FontWeight::MEDIUM).child(name))
-        .children((mode == showing).then(|| muted(copy::IN_USE, theme).text_xs()));
-    div()
-        .flex()
-        .flex_col()
-        .gap_2()
-        .child(heading)
-        .child(mode_hues(mode, settings.get(mode), theme))
-        .child(mode_tints(mode, settings.get(mode), theme))
-}
-
-fn mode_hues(mode: Mode, chosen: Choice, theme: &Theme) -> Radios {
-    let name = mode_name(mode);
-    let id = hue_row(mode);
-    let label = format!("{name} hue");
-    let chips = (0_u64..).zip(Hue::all()).map(|(ix, hue)| {
-        let choice = Choice { hue, ..chosen };
-        let chip = Chip {
-            id: (id, ix),
-            label: format!("{label}, {}", hue.accessible_name()),
-            width: HUE_CHIP_WIDTH,
-            fill: theme::swatch(choice),
-            selected: choice == chosen,
-        };
-        chip.render(theme, move |s| s.with(mode, choice))
-    });
-    Radios::new(id, label.clone(), row(copy::HUE, chips, theme))
-}
-
-fn mode_tints(mode: Mode, chosen: Choice, theme: &Theme) -> Radios {
-    let name = mode_name(mode);
-    let id = tint_row(mode);
-    let label = format!("{name} tint");
-    let chips = (0_u64..).zip(Tint::all()).map(|(ix, tint)| {
-        let choice = Choice { tint, ..chosen };
-        let chip = Chip {
-            id: (id, ix),
-            label: format!("{label}, {:.0} percent", tint.factor() * 100.),
-            width: TINT_CHIP_WIDTH,
-            fill: theme::tint_swatch(choice),
-            selected: choice == chosen,
-        };
-        chip.render(theme, move |s| s.with(mode, choice))
-    });
-    Radios::new(id, label.clone(), row(copy::TINT, chips, theme))
-}
-
-/// While the colourway's default accent is in use, no chip is selected.
-fn accent_section(colourway: Colourway, showing: Mode, settings: Settings, theme: &Theme) -> Div {
-    let chips = (0_u64..).zip(Hue::all()).map(|(ix, hue)| {
-        let accent = Some(hue);
-        let looks = Theme::new(showing, colourway, settings.with_accent(accent));
-        let chip = Chip {
-            id: ("accent-hue", ix),
-            label: format!("Accent hue, {}", hue.accessible_name()),
-            width: HUE_CHIP_WIDTH,
-            fill: looks.accent,
-            selected: settings.accent == accent,
-        };
-        chip.render(theme, move |s| s.with_accent(accent))
-    });
-    div()
-        .flex()
-        .flex_col()
-        .gap_2()
-        .child(note("accent-note", copy::ACCENT_NOTE, theme))
-        .child(Radios::new(
-            "accent-hues",
-            "Accent hue",
-            row(copy::HUE, chips, theme),
-        ))
-}
-
-fn hue_row(mode: Mode) -> &'static str {
-    match mode {
-        Mode::Night => "night-hue",
-        Mode::Day => "day-hue",
-    }
-}
-
-fn tint_row(mode: Mode) -> &'static str {
-    match mode {
-        Mode::Night => "night-tint",
-        Mode::Day => "day-tint",
-    }
-}
-
-fn row(label: &'static str, chips: impl IntoIterator<Item = Stateful<Div>>, theme: &Theme) -> Div {
-    div()
-        .flex()
-        .items_center()
-        .gap_1()
-        .child(muted(label, theme).text_xs().w(px(LABEL_WIDTH)).flex_none())
-        .children(chips)
 }
 
 fn note(id: &'static str, label: &'static str, theme: &Theme) -> Div {
@@ -392,76 +246,14 @@ fn radio_action(
     a11y::on_activate(control, move |_, cx| choose(cx))
 }
 
-/// One choice on offer, shown as the color it gives.
-struct Chip {
-    id: (&'static str, u64),
-    label: String,
-    width: f32,
-    fill: Rgba,
-    selected: bool,
-}
-
-impl Chip {
-    fn render(
-        self,
-        theme: &Theme,
-        choose: impl Fn(Settings) -> Settings + Clone + 'static,
-    ) -> Stateful<Div> {
-        let edge = if self.selected || theme.has_increased_contrast() {
-            Theme::sample_outline(self.fill).into()
-        } else {
-            transparent_black()
-        };
-        let sample = div()
-            .size_full()
-            .rounded(px(3.))
-            .bg(self.fill)
-            .border_1()
-            .border_color(edge)
-            .when(self.selected, Styled::border_2);
-        let control = a11y::radio(self.id, self.label, a11y::toggled(self.selected))
-            .w(px(self.width))
-            .h(px(CHIP_HEIGHT))
-            .flex_none()
-            .rounded(px(5.))
-            .child(sample);
-        radio_action(control, theme, move |cx| {
-            Themes::set(choose(Themes::settings(cx)), cx);
-        })
-    }
-}
-
-/// Reset (wherever there are colours to choose: it puts back the showing
-/// colourway's and stays in it) on the left, Done on the right; the left
-/// slot stays when Reset is hidden.
-fn footer(colourway: Colourway, theme: &Theme, cx: &mut Context<'_, Root>) -> Div {
-    let choosable = colourway == Colourway::Abyss || colourway.takes_accent();
-    let reset = choosable.then(|| reset_button(theme, cx));
+/// Done, on the right.
+fn footer(theme: &Theme, cx: &mut Context<'_, Root>) -> Div {
     let done = a11y::on_activate_in(
         button("appearance-done", copy::DONE, theme),
         cx,
         Root::toggle_appearance,
     );
-    div()
-        .flex()
-        .justify_between()
-        .items_center()
-        .child(div().children(reset))
-        .child(done)
-}
-
-fn reset_button(theme: &Theme, cx: &mut Context<'_, Root>) -> Stateful<Div> {
-    let reset = a11y::focus_ring(
-        a11y::control("appearance-reset", Role::Button, "Reset colours").child(copy::RESET),
-        theme.text,
-    )
-    .debug_selector(|| "appearance-reset".to_owned())
-    .px_4()
-    .py_2()
-    .rounded(px(theme::RADIUS))
-    .border_color(theme.line(theme.text))
-    .cursor_pointer();
-    a11y::on_activate_in(reset, cx, |_, _, cx| Themes::reset_colours(cx))
+    div().flex().justify_end().items_center().child(done)
 }
 
 fn storage_section(theme: &Theme, cx: &App) -> Div {

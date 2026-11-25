@@ -1,9 +1,8 @@
 //! Which colourway is showing, and the small file that keeps it
 //! (colourways plan, section 3).
 //!
-//! The file is `abyss-colourway 1` and one name. It sits beside the `theme`
-//! file, which keeps abyss's hues. Nothing is written until the user picks:
-//! a missing or damaged file shows the default, Ultramarine.
+//! The file is `abyss-colourway 1` and one name. Nothing is written until
+//! the user picks: a missing or damaged file shows the default, Ultramarine.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -13,24 +12,14 @@ use crate::ui::small_file;
 const HEADER: &str = "abyss-colourway 1";
 const FILE: &str = "colourway";
 
-/// A colourway: the structure and colors every theme role takes.
+/// A colourway: the colors every theme role takes. Both are flat: one
+/// surface, a colored fill for the user's own messages, and an accent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Colourway {
-    /// The tonal strata: one user-chosen hue per mode, no accent, surfaces
-    /// that darken with age.
-    Abyss,
-    /// Flat neutrals and a saturated blue for the user's own messages.
+    /// Signal-like: flat neutrals and a saturated blue.
     Ultramarine,
-    /// Flat, slightly cool surfaces and a sky blue.
+    /// Telegram-like: flat, slightly cool surfaces and a sky blue.
     Sky,
-    /// A warm pane, soft green messages and a deep green accent.
-    Fern,
-    /// Flat neutrals and a saturated violet.
-    Violet,
-    /// Warm paper and a terracotta accent.
-    Ember,
-    /// No hue at all: black, white and greys.
-    Graphite,
 }
 
 impl Colourway {
@@ -38,33 +27,14 @@ impl Colourway {
     /// trusted.
     pub(crate) const DEFAULT: Self = Self::Ultramarine;
 
-    pub(crate) const ALL: [Self; 7] = [
-        Self::Ultramarine,
-        Self::Sky,
-        Self::Fern,
-        Self::Violet,
-        Self::Ember,
-        Self::Graphite,
-        Self::Abyss,
-    ];
+    pub(crate) const ALL: [Self; 2] = [Self::Ultramarine, Self::Sky];
 
-    /// Its name in the file and, capitalized, in the picker.
+    /// Its name in the file.
     pub(crate) fn key(self) -> &'static str {
         match self {
-            Self::Abyss => "abyss",
             Self::Ultramarine => "ultramarine",
             Self::Sky => "sky",
-            Self::Fern => "fern",
-            Self::Violet => "violet",
-            Self::Ember => "ember",
-            Self::Graphite => "graphite",
         }
-    }
-
-    /// Whether the user's accent hue recolours it: every colourway but
-    /// abyss (which has its own hues) and Graphite (which has none).
-    pub(crate) fn takes_accent(self) -> bool {
-        !matches!(self, Self::Abyss | Self::Graphite)
     }
 
     fn from_key(key: &str) -> Option<Self> {
@@ -162,7 +132,9 @@ mod tests {
             "abyss-colourway 1\nSky\n",
             "abyss-colourway 1\nneon\n",
             "abyss-colourway 1\nsky \n",
-            "abyss-colourway 1\nsky\nabyss\n",
+            "abyss-colourway 1\nsky\nsky\n",
+            "abyss-colourway 1\nabyss\n",
+            "abyss-colourway 1\nfern\n",
             "abyss-theme 1\nnight 215 100\nday 200 100\n",
         ] {
             assert_eq!(parse(bad), None, "{bad:?}");

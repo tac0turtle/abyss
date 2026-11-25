@@ -19,7 +19,7 @@ use crate::chat::copy as chat_copy;
 use crate::chat::inline::Inline;
 use crate::chat::list::Step;
 use crate::ui::mark::mark;
-use crate::ui::theme::{self, Depth, Mode, Side, Theme, Themes};
+use crate::ui::theme::{self, Mode, Side, Theme, Themes};
 use crate::ui::{a11y, a11y::FocusDirection, copy};
 
 mod onboarding;
@@ -44,16 +44,8 @@ impl Render for Root {
         };
         // Settings closes when shutdown starts (`request_quit`); it is never
         // drawn beside the closing overlay either (N43).
-        let panel = (self.appearance_open && overlay.is_none()).then(|| {
-            appearance::panel(
-                theme,
-                Mode::of(window),
-                Themes::settings(cx),
-                self,
-                window,
-                cx,
-            )
-        });
+        let panel = (self.appearance_open && overlay.is_none())
+            .then(|| appearance::panel(theme, Mode::of(window), self, window, cx));
         let occluded = panel.is_some() || overlay.is_some();
         shell_frame(theme, window, cx)
             .child(behind_overlay("main-body", body, occluded))
@@ -86,7 +78,7 @@ fn shell_frame(theme: &Theme, window: &Window, cx: &mut Context<'_, Root>) -> Di
         .relative()
         .flex()
         .flex_col()
-        .bg(theme.surface(Depth::NOW))
+        .bg(theme.surface)
         .text_color(theme.text)
         .font_family(theme::BODY_FONT)
         .text_size(px(14.))
@@ -358,7 +350,7 @@ fn recovery_view(session: &Session, theme: &Theme, cx: &mut Context<'_, Root>) -
 
 /// A raised panel over the base surface: outlined, never a second color.
 fn raised(el: Div, theme: &Theme) -> Div {
-    el.bg(theme.surface(Depth::NOW))
+    el.bg(theme.surface)
         .text_color(theme.text)
         .border_1()
         .border_color(theme.line(theme.text))
@@ -818,7 +810,7 @@ fn toast(content: AnyElement, theme: &Theme) -> Div {
                 .rounded_full()
                 .border_1()
                 .border_color(theme.line(theme.text))
-                .bg(theme.surface(Depth::NOW))
+                .bg(theme.surface)
                 .text_color(theme.text)
                 .child(content),
         )
@@ -951,7 +943,7 @@ fn modal(content: impl IntoElement, theme: &Theme) -> Div {
         .left_0()
         .size_full()
         .occlude()
-        .bg(theme::faded(theme.surface(Depth::NOW), 0.9))
+        .bg(theme::faded(theme.surface, 0.9))
         .flex()
         .justify_center()
         .items_center()

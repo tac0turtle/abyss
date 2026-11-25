@@ -22,7 +22,7 @@ use super::{DismissOverlay, MenuNext, MenuPrevious, OpenContextMenu, Root};
 use crate::chat::copy;
 use crate::ui::a11y::{self, FocusDirection};
 use crate::ui::text_input::{Limits, TextInput, TextInputEvent, text_input};
-use crate::ui::theme::{self, Depth, Theme};
+use crate::ui::theme::{self, Theme};
 
 /// Width of the menu.
 const MENU_WIDTH: f32 = 240.;
@@ -435,7 +435,7 @@ fn menu_panel(
         .flex()
         .flex_col()
         .text_sm()
-        .bg(theme.surface(Depth::NOW))
+        .bg(theme.surface)
         .text_color(theme.text)
         .border_1()
         .border_color(theme.line(theme.text))

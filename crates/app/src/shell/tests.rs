@@ -140,50 +140,27 @@ fn drain_takes_at_most_drain_max_per_wake() {
     assert_eq!(drain(events.as_mut(), first).len(), 10);
 }
 
-/// Shows abyss at its default hues, kept in memory; the default for a new
-/// install is Ultramarine.
-fn in_abyss(cx: &mut TestAppContext) {
-    use crate::ui::theme::{Colourway, Settings, Stores, Themes};
-
-    cx.update(|cx| {
-        cx.set_global(Themes::new(
-            Colourway::Abyss,
-            Settings::default(),
-            Stores::default(),
-        ));
-    });
-}
-
 /// The panel works in any state, here on the error screen. No store is set
 /// up in tests, so the choice stays in memory.
 #[gpui::test]
-fn appearance_choice_rethemes_the_window_and_reset_restores_it(cx: &mut TestAppContext) {
-    use crate::ui::theme::{Choice, Hue, Mode, Settings, Themes, Tint};
+fn colourway_picker_rethemes_the_window(cx: &mut TestAppContext) {
+    use crate::ui::theme::{Colourway, Mode, Theme, Themes};
 
-    in_abyss(cx);
-    let error = LaunchError::FakeNotBuilt;
-    let (root, cx) = cx.add_window_view(|window, cx| Root::new(Err(error), None, window, cx));
-    cx.run_until_parked();
-    let showing = cx.update(|window, _| Mode::of(window));
-    let before = cx.update(|window, cx| Themes::of(window, cx));
-    assert_eq!(cx.update(|_, cx| Themes::settings(cx)), Settings::default());
-
+    cx.update(|cx| cx.set_global(Themes::new(Colourway::DEFAULT, None)));
+    let (root, cx) = cx
+        .add_window_view(|window, cx| Root::new(Err(LaunchError::FakeNotBuilt), None, window, cx));
     root.update_in(cx, Root::toggle_appearance);
     cx.run_until_parked();
     root.read_with(cx, |root, _| assert!(root.appearance_open));
+    let showing = cx.update(|window, _| Mode::of(window));
+    let shown = |cx: &mut VisualTestContext| cx.update(|window, cx| Themes::of(window, cx));
+    assert_eq!(shown(cx), Theme::new(showing, Colourway::Ultramarine));
 
-    let choice = Choice {
-        hue: Hue::all().next().unwrap(),
-        tint: Tint::all().last().unwrap(),
-    };
-    cx.update(|_, cx| Themes::set(Settings::default().with(showing, choice), cx));
-    cx.run_until_parked();
-    assert_ne!(cx.update(|window, cx| Themes::of(window, cx)), before);
-    assert_eq!(cx.update(|_, cx| Themes::settings(cx)).get(showing), choice);
-
-    cx.update(|_, cx| Themes::set(Settings::default(), cx));
-    cx.run_until_parked();
-    assert_eq!(cx.update(|window, cx| Themes::of(window, cx)), before);
+    for colourway in [Colourway::Sky, Colourway::Ultramarine] {
+        click_setting(cx, super::appearance::colourway_id(colourway));
+        assert_eq!(cx.update(|_, cx| Themes::colourway(cx)), colourway);
+        assert_eq!(shown(cx), Theme::new(showing, colourway));
+    }
 
     root.update_in(cx, Root::toggle_appearance);
     root.read_with(cx, |root, _| assert!(!root.appearance_open));
@@ -214,70 +191,6 @@ fn click_setting(cx: &mut VisualTestContext, id: &'static str) {
     cx.simulate_mouse_move(at, None, Modifiers::none());
     cx.simulate_click(at, Modifiers::none());
     cx.run_until_parked();
-}
-
-/// The picker switches colourways by click; abyss's hues and Reset belong
-/// to abyss alone, and Reset never leaves it.
-#[gpui::test]
-fn colourway_picker_switches_and_reset_stays_in_abyss(cx: &mut TestAppContext) {
-    use crate::ui::theme::{Choice, Colourway, Hue, Mode, Settings, Theme, Themes, Tint};
-
-    in_abyss(cx);
-    let (root, cx) = cx
-        .add_window_view(|window, cx| Root::new(Err(LaunchError::FakeNotBuilt), None, window, cx));
-    root.update_in(cx, Root::toggle_appearance);
-    cx.run_until_parked();
-    let showing = cx.update(|window, _| Mode::of(window));
-    let shown = |cx: &mut VisualTestContext| cx.update(|window, cx| Themes::of(window, cx));
-    assert_eq!(cx.update(|_, cx| Themes::colourway(cx)), Colourway::Abyss);
-    assert!(
-        cx.debug_bounds("appearance-reset").is_some(),
-        "abyss resets"
-    );
-
-    let choice = Choice {
-        hue: Hue::all().next().unwrap(),
-        tint: Tint::all().last().unwrap(),
-    };
-    let hues = Settings::default().with(showing, choice);
-    cx.update(|_, cx| Themes::set(hues, cx));
-    cx.run_until_parked();
-
-    let flat = Colourway::ALL
-        .into_iter()
-        .filter(|c| *c != Colourway::Abyss);
-    for colourway in flat {
-        click_setting(cx, super::appearance::colourway_id(colourway));
-        assert_eq!(cx.update(|_, cx| Themes::colourway(cx)), colourway);
-        assert_eq!(shown(cx), Theme::new(showing, colourway, hues));
-        assert_eq!(
-            cx.debug_bounds("appearance-reset").is_some(),
-            colourway.takes_accent(),
-            "Reset only where there is a colour to choose"
-        );
-        assert_eq!(cx.update(|_, cx| Themes::settings(cx)), hues, "kept");
-    }
-
-    // An accent recolours a flat colourway; its Reset clears only that.
-    click_setting(cx, "colourway-ultramarine");
-    let accented = hues.with_accent(Hue::all().nth(20));
-    cx.update(|_, cx| Themes::set(accented, cx));
-    cx.run_until_parked();
-    let plain = Theme::new(showing, Colourway::Ultramarine, hues);
-    assert_ne!(shown(cx).accent, plain.accent, "recoloured");
-    click_setting(cx, "appearance-reset");
-    assert_eq!(cx.update(|_, cx| Themes::settings(cx)), hues);
-    assert_eq!(shown(cx), plain);
-
-    // abyss's Reset puts its hues back and keeps the accent.
-    cx.update(|_, cx| Themes::set(accented, cx));
-    click_setting(cx, "colourway-abyss");
-    assert_eq!(shown(cx), Theme::new(showing, Colourway::Abyss, hues));
-    click_setting(cx, "appearance-reset");
-    assert_eq!(cx.update(|_, cx| Themes::colourway(cx)), Colourway::Abyss);
-    let after = Settings::default().with_accent(accented.accent);
-    assert_eq!(cx.update(|_, cx| Themes::settings(cx)), after);
-    assert_eq!(shown(cx), Theme::new(showing, Colourway::Abyss, after));
 }
 
 #[gpui::test]

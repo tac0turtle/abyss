@@ -12,7 +12,7 @@ use gpui::{
 };
 use jiff::tz::TimeZone;
 
-use super::chat_view::{after_paint, count_badge, depth_of, pane_header, quiet, retry_button};
+use super::chat_view::{after_paint, count_badge, pane_header, quiet, retry_button};
 use super::nav::RowKey;
 use super::session::Session;
 use super::view::{centered, muted};
@@ -20,7 +20,7 @@ use super::{Root, State};
 use crate::chat::topics::{self, UnreadMark};
 use crate::chat::{ChatShell, copy, format, list as chat_list};
 use crate::ui::a11y;
-use crate::ui::theme::{self, Depth, Theme, Themes};
+use crate::ui::theme::{self, Theme, Themes};
 
 const TOPIC_ROW_HEIGHT: f32 = 56.;
 /// The "new since the count" dot.
@@ -75,12 +75,6 @@ pub(super) fn topic_pane(
             .py_2()
             .child(quiet("topics-countdown", copy::topics_flood(left), theme).text_xs())
     });
-    // Below the last topic the column keeps that topic's tone.
-    let floor = list
-        .and_then(|l| l.topics().last())
-        .map_or(Depth::NOW, |t| {
-            depth_of(topics::activity(t), format::now(), &format::local_tz())
-        });
     // After a core stop nothing can load: no Retry (round 37).
     let retry = (shell.topics_gave_up() && !shell.is_stopped())
         .then(|| retry_button("retry-topics", copy::RETRY_TOPICS, theme, cx).bottom_3());
@@ -98,8 +92,8 @@ pub(super) fn topic_pane(
                 .relative()
                 .flex()
                 .flex_col()
-                .bg(theme.surface(floor))
-                .text_color(theme.text_on(floor))
+                .bg(theme.surface)
+                .text_color(theme.text)
                 .child(body)
                 .children(footer)
                 .children(retry)
@@ -207,8 +201,7 @@ pub(super) struct RowFocus<'a> {
 
 /// A topic: the neutral glyph (owner decision D3), its title with closed
 /// and pinned marks and its time, then its last message and unread mark.
-/// Its tone sinks with its age, like a chat row. The sidebar's inline rows
-/// are these too.
+/// The sidebar's inline rows are these too.
 pub(super) fn topic_row(
     topic: &Topic,
     id: ElementId,
@@ -218,8 +211,7 @@ pub(super) fn topic_row(
     cx: &mut Context<'_, Root>,
 ) -> Stateful<Div> {
     let topic_id = topic.id;
-    let depth = depth_of(topics::activity(topic), now, tz);
-    let (surface, ink) = (theme.surface(depth), theme.text_on(depth));
+    let (surface, ink) = (theme.surface, theme.text);
     let tag = |text: &'static str| muted(text, theme).text_xs().flex_none();
     let time = format::list_time(topic.last_date, now, tz);
     let preview_text = chat_list::preview_text(topic.last.as_ref());
@@ -257,7 +249,7 @@ pub(super) fn topic_row(
                 .min_w_0()
                 .truncate(),
         )
-        .children(unread_mark(mark, theme.badge(depth)));
+        .children(unread_mark(mark, theme.badge()));
     let row = a11y::row(id, label, focus.handle)
         .aria_selected(focus.selected)
         .w_full()
@@ -282,11 +274,7 @@ pub(super) fn topic_row(
             .child(title)
             .child(preview),
     )
-    .children(a11y::ring(
-        focus.handle,
-        focus.window,
-        theme.focus_on(depth),
-    ))
+    .children(a11y::ring(focus.handle, focus.window, ink))
 }
 
 /// The topic glyph on a faint disc of the row's text color, like a chat

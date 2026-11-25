@@ -1,5 +1,5 @@
-//! Small preference files in the app's directory: the theme and colourway
-//! choices and the sidebar's view.
+//! Small preference files in the app's directory: the colourway
+//! choice and the sidebar's view.
 //!
 //! They are not secret and not precious: a few lines of text, readable only
 //! by the user (0600 in a 0700 directory). Only the first bytes are read, so

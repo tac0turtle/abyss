@@ -19,8 +19,8 @@
 //! ([`format::forced`]) and the theme is kept in memory at its defaults, so
 //! two runs on one machine can be compared byte for byte.
 //!
-//! Every scene is shot in each colourway: abyss under its plain names, the
-//! others prefixed with their name (`sky-chat-day.png`).
+//! Every scene is shot in each colourway, prefixed with its name
+//! (`sky-chat-day.png`).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -29,8 +29,7 @@ use abyss_core::api::{AuthState, Event, HistoryDir};
 use abyss_core::model::{ChatId, ThreadKey};
 use abyss_core::store::ViewGen;
 use gpui::{
-    AnyWindowHandle, AppContext, HeadlessAppContext, Modifiers, MouseMoveEvent, PlatformInput,
-    ScrollDelta, ScrollEvent, WindowHandle, point, px, size,
+    AnyWindowHandle, AppContext, HeadlessAppContext, PlatformInput, WindowHandle, point, px, size,
 };
 
 use super::{Harness, started_fixture};
@@ -38,7 +37,7 @@ use crate::chat::list::{Shown, Tab};
 use crate::chat::{demo, format};
 use crate::shell::Root;
 use crate::ui::theme::colourway::Colourway;
-use crate::ui::theme::{self, Mode, Settings, Stores, Themes};
+use crate::ui::theme::{self, Mode, Themes};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
@@ -50,11 +49,6 @@ const SHOWCASE: ChatId = ChatId {
 };
 /// Messages loaded into the open chat: more than one screen.
 const TAIL: usize = 80;
-/// How far the list scrolls for the deep shot: about 155 rows of 56 points,
-/// so the rows straddle the six-to-seven-days-old boundary.
-const DEEP_SCROLL: f32 = 8_700.;
-/// How much further for the flip shot: to about row 715 (30 days old).
-const FLIP_SCROLL: f32 = 31_400.;
 /// The pinned clock: 2026-11-16 14:05:00 UTC, a Monday.
 const NOW: i64 = 1_794_837_900;
 
@@ -64,7 +58,7 @@ struct Shot {
     root: WindowHandle<Root>,
     harness: Harness,
     dir: PathBuf,
-    /// Put before every file name: empty for abyss.
+    /// Put before every file name: the colourway's.
     prefix: String,
 }
 
@@ -76,13 +70,7 @@ impl Shot {
             gpui_platform::current_headless_renderer,
         );
         // Defaults, kept in memory: never the user's saved choice.
-        cx.update(|cx| {
-            cx.set_global(Themes::new(
-                colourway,
-                Settings::default(),
-                Stores::default(),
-            ));
-        });
+        cx.update(|cx| cx.set_global(Themes::new(colourway, None)));
         let (started, harness) = started_fixture();
         let root = cx.open_window(size(px(1280.), px(800.)), |window, cx| {
             cx.new(|cx| Root::with_started(Ok(started), window, cx))
@@ -93,10 +81,7 @@ impl Shot {
             root,
             harness,
             dir: dir.to_path_buf(),
-            prefix: match colourway {
-                Colourway::Abyss => String::new(),
-                other => format!("{}-", other.key()),
-            },
+            prefix: format!("{}-", colourway.key()),
         })
     }
 
@@ -183,27 +168,6 @@ impl Shot {
         self.cx.run_until_parked();
         Ok(())
     }
-
-    /// Scrolls the chat list with the pointer over it, then moves the
-    /// pointer to the chat pane so no row shows a hover.
-    fn scroll_list(&mut self, by: f32) -> Result<()> {
-        let over_list = point(px(150.), px(400.));
-        let away = point(px(900.), px(400.));
-        let moved = |position| {
-            PlatformInput::MouseMove(MouseMoveEvent {
-                position,
-                pressed_button: None,
-                modifiers: Modifiers::default(),
-            })
-        };
-        self.input(moved(over_list))?;
-        self.input(PlatformInput::Scroll(ScrollEvent {
-            position: over_list,
-            delta: ScrollDelta::Pixels(point(px(0.), px(-by))),
-            ..ScrollEvent::default()
-        }))?;
-        self.input(moved(away))
-    }
 }
 
 fn signin(dir: &Path, colourway: Colourway) -> Result<()> {
@@ -229,19 +193,6 @@ fn chat(dir: &Path, colourway: Colourway) -> Result<()> {
     shot.toggle_appearance()?;
     shot.save(Mode::Day, "appearance-day.png")?;
     shot.save(Mode::Night, "appearance-night.png")
-}
-
-fn list_deep(dir: &Path, colourway: Colourway) -> Result<()> {
-    let mut shot = Shot::open(dir, colourway)?;
-    shot.sign_in()?;
-    // A frame first, so the list's hitbox exists for the scroll to land on.
-    shot.save(Mode::Day, "list-top-day.png")?;
-    shot.scroll_list(DEEP_SCROLL)?;
-    shot.save(Mode::Day, "list-deep-day.png")?;
-    // On to rows a month old, where day mode flips to light text on dark.
-    shot.scroll_list(FLIP_SCROLL)?;
-    shot.save(Mode::Day, "list-flip-day.png")?;
-    shot.save(Mode::Night, "list-flip-night.png")
 }
 
 /// The archive opened from the main list's entry.
@@ -300,7 +251,12 @@ fn inline_topics(dir: &Path, colourway: Colourway) -> Result<()> {
     topics.sort_by_key(|t| {
         (
             !t.pinned,
-            std::cmp::Reverse(crate::chat::topics::activity(t)),
+            // Newest activity first: the last message, else the creation.
+            std::cmp::Reverse(if t.last_date > 0 {
+                t.last_date
+            } else {
+                t.created
+            }),
         )
     });
     topics.truncate(50);
@@ -431,7 +387,5 @@ fn all(dir: &Path) -> Result<()> {
         scenes::group(dir, colourway)?;
         scenes::hover(dir, colourway)?;
     }
-    scenes::accented(dir)?;
-    // Age only shows in abyss: every flat surface is the same.
-    list_deep(dir, Colourway::Abyss)
+    Ok(())
 }

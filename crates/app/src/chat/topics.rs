@@ -92,15 +92,6 @@ pub(crate) fn fallback_title(id: TopicId) -> SharedString {
     }
 }
 
-/// When a topic last changed: its newest message, else its creation.
-pub(crate) fn activity(topic: &Topic) -> i64 {
-    if topic.last_date > 0 {
-        topic.last_date
-    } else {
-        topic.created
-    }
-}
-
 #[derive(Debug)]
 pub(crate) struct TopicList {
     chat: ChatId,
