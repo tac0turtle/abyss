@@ -63,7 +63,8 @@ fn call_error(outcome: &Outcome) -> Option<CallError> {
         | Outcome::TopicsById { res: Err(e), .. }
         | Outcome::Login(Err(e))
         | Outcome::ChatFolders(Err(e))
-        | Outcome::FolderWrite { res: Err(e), .. } => Some(*e),
+        | Outcome::FolderWrite { res: Err(e), .. }
+        | Outcome::PhotoDownload { res: Err(e), .. } => Some(*e),
         // A retried read's time-out is not counted again: one read intent
         // can't keep stall detection rebuilding (`reads`).
         Outcome::Read {
@@ -197,6 +198,22 @@ impl<B: Backend> Actor<B> {
                 self.on_folder_write(write, done.cgen, moved, res).await;
             }
             _ if !current => {}
+            outcome => self.on_current_outcome(outcome).await,
+        }
+        if let Some(e) = err {
+            self.inspect_call(e).await;
+        }
+        // Independent of which time-outs count toward the stall window: once
+        // every permit is parked, nothing else can time out to trigger
+        // recovery (a retried read's time-outs are not counted, but still
+        // park their permits). `rebuild` is a no-op once retiring.
+        if current && self.admission.parked() >= super::admission::MAX_CONCURRENT {
+            self.rebuild(Reason::Stall).await;
+        }
+    }
+
+    async fn on_current_outcome(&mut self, outcome: Outcome) {
+        match outcome {
             Outcome::NotifySettings {
                 target,
                 stamps,
@@ -229,7 +246,6 @@ impl<B: Backend> Actor<B> {
             Outcome::PeerDialogs { chats, stamps, res } => {
                 self.on_peer_dialogs(chats, stamps, res).await;
             }
-            Outcome::Login(_) | Outcome::UpdatesEnded(StreamEnd::Cancelled) => {}
             Outcome::ChatFolders(res) => self.on_chat_folders(res).await,
             Outcome::CacheChats(chats) => self.on_cache_chats(chats).await,
             Outcome::CacheHistory {
@@ -238,17 +254,21 @@ impl<B: Backend> Actor<B> {
                 anchor,
                 messages,
             } => self.on_cache_history(load, dir, anchor, messages).await,
+            Outcome::CachePhoto {
+                chat,
+                msg,
+                photo,
+                hit,
+            } => self.on_cache_photo(chat, msg, photo, hit).await,
+            Outcome::PhotoDownload { photo, res } => self.on_photo_download(photo, res).await,
+            Outcome::PhotoDecoded { photo, res } => self.on_photo_decoded(photo, res).await,
             Outcome::UpdatesEnded(StreamEnd::Failed(e)) => self.on_stream_failed(e).await,
-        }
-        if let Some(e) = err {
-            self.inspect_call(e).await;
-        }
-        // Independent of which time-outs count toward the stall window: once
-        // every permit is parked, nothing else can time out to trigger
-        // recovery (a retried read's time-outs are not counted, but still
-        // park their permits). `rebuild` is a no-op once retiring.
-        if current && self.admission.parked() >= super::admission::MAX_CONCURRENT {
-            self.rebuild(Reason::Stall).await;
+            Outcome::Send { .. }
+            | Outcome::SendExpired { .. }
+            | Outcome::Read { .. }
+            | Outcome::FolderWrite { .. }
+            | Outcome::Login(_)
+            | Outcome::UpdatesEnded(StreamEnd::Cancelled) => {}
         }
     }
 

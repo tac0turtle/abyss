@@ -14,6 +14,7 @@ mod folders;
 mod gaps;
 mod lifecycle;
 mod logout;
+mod media;
 mod notices;
 mod onboarding;
 mod reads;

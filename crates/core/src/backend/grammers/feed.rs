@@ -23,6 +23,7 @@ use super::{
     },
     invoke::Invoke,
     map,
+    media::PhotoRegistry,
     stream::{Pull, Source},
 };
 use crate::backend::{Baseline, NotifyTarget, StaleHistory, StreamItem, Update, UpdateCheckpoint};
@@ -70,14 +71,32 @@ pub(super) struct Feed<I = grammers_client::Client> {
     baseline_pending: bool,
     catch_up: CatchUp,
     ready: VecDeque<StreamItem>,
+    photos: Arc<PhotoRegistry>,
 }
 
 impl<I: Invoke> Feed<I> {
+    #[cfg(test)]
     pub(super) fn new(
         client: I,
         session: Arc<AbyssSession>,
         socket: mpsc::Receiver<UpdatesLike>,
         resume: Option<UpdatesState>,
+    ) -> Self {
+        Self::with_photos(
+            client,
+            session,
+            socket,
+            resume,
+            Arc::new(PhotoRegistry::default()),
+        )
+    }
+
+    pub(super) fn with_photos(
+        client: I,
+        session: Arc<AbyssSession>,
+        socket: mpsc::Receiver<UpdatesLike>,
+        resume: Option<UpdatesState>,
+        photos: Arc<PhotoRegistry>,
     ) -> Self {
         Self {
             client,
@@ -96,6 +115,7 @@ impl<I: Invoke> Feed<I> {
             baseline_pending: true,
             catch_up: CatchUp::Idle,
             ready: VecDeque::new(),
+            photos,
         }
     }
 
@@ -534,8 +554,11 @@ impl<I: Invoke> Feed<I> {
         } else {
             StreamItem::CatchUp
         };
-        for update in updates.iter().filter_map(|(raw, _)| map::update(raw, &dir)) {
-            if self.keeps_update(&update) {
+        for (raw, _) in &updates {
+            self.photos.remember_update(raw);
+            if let Some(update) = map::update(raw, &dir)
+                && self.keeps_update(&update)
+            {
                 self.ready.push_back(item(update));
             }
         }

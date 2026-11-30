@@ -18,6 +18,7 @@ mod lifecycle;
 mod loads;
 mod logout;
 mod marker;
+mod media;
 mod merge;
 mod notices;
 mod onboarding;
@@ -101,6 +102,7 @@ fn account_scoped(cmd: &Command) -> bool {
             | Command::LoadTopics(_)
             | Command::SetPeerFolder { .. }
             | Command::EditChatFolder(_)
+            | Command::LoadPhoto { .. }
     )
 }
 
@@ -144,6 +146,8 @@ pub(crate) struct Actor<B: Backend> {
     queue: VecDeque<Job>,
     /// Bootstrap and refresh snapshots; admitted whenever an instance exists.
     priority: VecDeque<Job>,
+    /// Picture loads: cache lookups, lower-priority downloads and pure-Rust decodes.
+    media: media::MediaState,
     /// Cache reads, which outlive client instances.
     tasks: JoinSet<Done>,
     kinds: HashMap<Id, TaskKind>,
@@ -267,6 +271,7 @@ impl<B: Backend> Actor<B> {
             admission: Admission::default(),
             queue: VecDeque::new(),
             priority: VecDeque::new(),
+            media: media::MediaState::default(),
             tasks: JoinSet::new(),
             kinds: HashMap::new(),
             live: None,
@@ -388,6 +393,7 @@ impl<B: Backend> Actor<B> {
             self.pump_peer_dialogs();
             self.pump_notice_lookup();
             self.pump();
+            self.pump_media();
             self.sync_peers();
         }
         self.shut_down().await
@@ -557,6 +563,39 @@ impl<B: Backend> Actor<B> {
         }
     }
 
+    /// Spawns queued picture downloads at lower priority than dialogs, history,
+    /// sends and reads, sharing the instance's admission semaphore.
+    fn pump_media(&mut self) {
+        if self.life.phase != Phase::Live {
+            return;
+        }
+        let Some(live) = self.live.as_mut() else {
+            return;
+        };
+        while self.media.has_queued() {
+            let Some(permit) = self.admission.try_acquire() else {
+                return;
+            };
+            let Some(req) = self.media.next_download() else {
+                return;
+            };
+            let ctx = CallCtx {
+                client: Arc::clone(&live.client),
+                cgen: self.cgen,
+                deadline: self.deadline,
+                cancel: live.cancel.clone(),
+            };
+            let job = Job::DownloadPhoto {
+                chat: req.chat,
+                msg: req.msg,
+                photo: req.photo,
+            };
+            let (kind, fut) = jobs::job_future(ctx, job, permit);
+            let handle = live.tasks.spawn(fut);
+            live.kinds.insert(handle.id(), kind);
+        }
+    }
+
     /// Drops queued snapshot and history loads (their views are going away) and
     /// dialogs loads; sends stay queued for the next instance, and read marks
     /// are sent again from the read intents (`reads`).
@@ -592,7 +631,8 @@ impl<B: Backend> Actor<B> {
                 Job::Send { .. }
                 | Job::Folders(_)
                 | Job::NotifySettings(_)
-                | Job::PeerNotifySettings { .. } => {}
+                | Job::PeerNotifySettings { .. }
+                | Job::DownloadPhoto { .. } => {}
             }
         }
     }
@@ -698,6 +738,12 @@ impl<B: Backend> Actor<B> {
                 return self.rebuild(Reason::StreamFailed).await;
             }
             Some(TaskKind::Auth(tag)) => return self.on_auth_panic(tag).await,
+            Some(TaskKind::PhotoDownload(photo)) => {
+                self.on_photo_download_panic(photo).await;
+            }
+            Some(TaskKind::CachePhoto(photo) | TaskKind::DecodePhoto(photo)) => {
+                self.on_photo_task_panic(photo).await;
+            }
             _ => {}
         }
         self.error(UserError::Internal).await;
@@ -781,6 +827,7 @@ impl<B: Backend> Actor<B> {
             Command::RetryCredentialSave => self.retry_credential_save().await,
             Command::Back => self.back().await,
             Command::RetryStartup => self.retry_startup().await,
+            Command::LoadPhoto { chat, msg, photo } => self.load_photo(chat, msg, photo).await,
         }
     }
 

@@ -17,7 +17,8 @@
 use abyss_core::backend::fake::FakeScript;
 use abyss_core::model::{
     Body, ChatFolder, ChatId, ChatKind, ChatSummary, FolderRules, MediaKind, Message, MsgId,
-    PeerFolder, PeerKind, Preview, ReadState, Sender, ThreadKey, TopicOrder,
+    PeerFolder, PeerKind, Photo, PhotoId, PhotoKind, Preview, ReadState, Sender, ThreadKey,
+    TopicOrder,
 };
 use abyss_core::rich_text::{EntityKind, MAX_ENTITIES, RawEntity, RichText};
 use abyss_core::sanitize::display_name;
@@ -161,6 +162,60 @@ fn formatted() -> RichText {
     )
 }
 
+/// Demo photo specs: `(id, width, height, spoiler, caption)`.
+const DEMO_PHOTOS: [(i64, u32, u32, bool, &str); 4] = [
+    (1, 640, 420, false, "Evening light over the harbour"),
+    (2, 420, 560, false, "Portrait study in ultramarine"),
+    (3, 480, 480, false, "Square tile test"),
+    (4, 640, 400, true, "Spoiler photo: click to reveal"),
+];
+
+fn demo_photo(slot: usize) -> Option<Body> {
+    let &(id, width, height, spoiler, caption) = DEMO_PHOTOS.get(slot % DEMO_PHOTOS.len())?;
+    Some(Body::Photo {
+        photo: Photo {
+            id: PhotoId {
+                kind: PhotoKind::Photo,
+                id,
+            },
+            width,
+            height,
+            spoiler,
+        },
+        caption: RichText::plain(caption),
+    })
+}
+
+/// Generates a clean procedural PNG for demo photo `id` (zero binary assets).
+fn render_demo_png(id: i64, width: u32, height: u32) -> Option<Vec<u8>> {
+    let w = usize::try_from(width).ok()?;
+    let h = usize::try_from(height).ok()?;
+    let mut rgba = Vec::with_capacity(w.checked_mul(h)?.checked_mul(4)?);
+    let ([ar, ag, ab], [br, bg, bb]) = match id {
+        1 => ([24u8, 52, 118], [238u8, 146, 92]),
+        2 => ([18u8, 42, 96], [102u8, 178, 240]),
+        3 => ([34u8, 92, 112], [202u8, 226, 236]),
+        _ => ([48u8, 36, 98], [210u8, 120, 168]),
+    };
+    let max_x = w.saturating_sub(1).max(1);
+    let max_y = h.saturating_sub(1).max(1);
+    let blend = |lo: u8, hi: u8, num: usize, den: usize| -> u8 {
+        let lo = usize::from(lo);
+        let hi = usize::from(hi);
+        let v = (lo * (den - num) + hi * num) / den;
+        u8::try_from(v).unwrap_or(0)
+    };
+    for y in 0..h {
+        for x in 0..w {
+            let r = blend(ar, br, y, max_y);
+            let g = blend(ag, bg, x + y, max_x + max_y);
+            let bl = blend(ab, bb, x, max_x);
+            rgba.extend_from_slice(&[r, g, bl, u8::MAX]);
+        }
+    }
+    abyss_core::media::encode_png(width, height, &rgba).ok()
+}
+
 fn showcase_body(i: i32) -> Body {
     let text = |t: &str| Body::Text(RichText::plain(t));
     match i % 12 {
@@ -168,6 +223,13 @@ fn showcase_body(i: i32) -> Body {
         1 => text("Emoji: 👩‍💻🚀🇺🇦 and ZWJ 👨‍👩‍👧‍👦"),
         2 => text("עברית ועוד: مرحبا بالعالم mixed with English"),
         3 if i % 120 == 3 => text(&"long text ".repeat(410)),
+        4 if (i / 12) % 11 == 0 => {
+            let slot = usize::try_from(i / 132).unwrap_or(0);
+            demo_photo(slot).unwrap_or_else(|| Body::Media {
+                kind: MediaKind::Photo,
+                caption: RichText::plain("A caption under the media"),
+            })
+        }
         4 => Body::Media {
             kind: media(i),
             caption: RichText::plain("A caption under the media"),
@@ -321,6 +383,17 @@ pub(crate) fn script(now: i64) -> FakeScript {
     }
     if let Some(general) = script.history.get_mut(&chat_id(UNREAD_FORUM)) {
         general_posts(general, now);
+    }
+    for (id, width, height, _, _) in DEMO_PHOTOS {
+        if let Some(png) = render_demo_png(id, width, height) {
+            script.photos.insert(
+                PhotoId {
+                    kind: PhotoKind::Photo,
+                    id,
+                },
+                png,
+            );
+        }
     }
     script.folders = folders();
     script

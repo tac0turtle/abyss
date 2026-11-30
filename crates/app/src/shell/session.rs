@@ -16,8 +16,10 @@ use gpui::{
 use super::Root;
 use super::auth::{AuthView, project};
 use super::bridge::{CoreLink, EventSource, SharedCore, spawn_pump};
+use super::photo_viewer::PhotoViewer;
 use super::shutdown::{self, Closing};
 use crate::chat::discarded::Discarded;
+use crate::chat::photos::PhotoStore;
 use crate::chat::sidebar_file::SidebarFile;
 use crate::chat::{ChatShell, Refused};
 use crate::launch::Launch;
@@ -154,6 +156,11 @@ pub(crate) struct Session {
     /// The open archive/folder menu, if any (`folder_menu`).
     pub(super) menu: Option<super::folder_menu::Menu>,
     pub(super) menu_focus: crate::ui::a11y::OverlayFocus,
+    /// Decoded pictures cached in GPU memory (`chat::photos`).
+    pub(super) photos: PhotoStore,
+    /// Open full-size photo lightbox viewer, if any (`photo_viewer`).
+    pub(super) photo_viewer: Option<PhotoViewer>,
+    pub(super) photo_focus: crate::ui::a11y::OverlayFocus,
     pub(super) tabs: super::tabs::Tabs,
     /// Focus and scrolling of the sidebar's rows (`shell::nav`).
     pub(super) nav: super::nav::Nav,
@@ -202,18 +209,11 @@ impl Session {
         );
         let api_hash = cx.new(|cx| PasswordInput::api_hash(window, cx));
         let [id_sub, hash_sub] = credential_subscriptions(&api_id, &api_hash, window, cx);
-        let subscriptions = subscriptions(
-            [id_sub, hash_sub, folder_sub],
-            &phone,
-            &code,
-            &password,
-            &composer,
-            window,
-            cx,
-        );
+        let subs = [id_sub, hash_sub, folder_sub];
+        let subs_all = subscriptions(subs, &phone, &code, &password, &composer, window, cx);
         let mut shell = ChatShell::default();
         shell.list.restore(SidebarFile::load(cx));
-        let chat_wiring = super::chats::wire(window, cx);
+        let wiring = super::chats::wire(window, cx);
         let mut session = Self {
             core: shared,
             auth: AuthView::Connecting,
@@ -237,6 +237,9 @@ impl Session {
             folder_name,
             menu: None,
             menu_focus: crate::ui::a11y::OverlayFocus::new(cx),
+            photos: PhotoStore::default(),
+            photo_viewer: None,
+            photo_focus: crate::ui::a11y::OverlayFocus::new(cx),
             tabs: super::tabs::Tabs::default(),
             nav: super::nav::Nav::default(),
             shell,
@@ -248,8 +251,8 @@ impl Session {
             _pump: spawn_pump(started.events, window, cx),
             #[cfg(feature = "fake")]
             fake: started.fake,
-            _subscriptions: subscriptions,
-            _chat_wiring: chat_wiring,
+            _subscriptions: subs_all,
+            _chat_wiring: wiring,
         };
         session.focus_for_auth(window, cx);
         session
@@ -399,9 +402,56 @@ impl Session {
     fn close_overlays_of_left_screens(&mut self, window: &mut Window, cx: &mut Context<'_, Root>) {
         if self.auth != AuthView::SignedIn {
             self.close_menu(window, cx);
+            self.close_photo(window, cx);
         }
         if !matches!(self.auth, AuthView::SignedIn | AuthView::Done { .. }) {
             self.close_logout_prompt(window, cx);
+        }
+    }
+
+    /// Opens the full-size photo lightbox for `photo` when its image is ready.
+    pub(super) fn open_photo(
+        &mut self,
+        photo: abyss_core::model::PhotoId,
+        width: u32,
+        height: u32,
+        caption: Option<SharedString>,
+        window: &mut Window,
+        cx: &mut Context<'_, Root>,
+    ) {
+        if self.photos.render_image(photo).is_none() {
+            return;
+        }
+        self.photos.set_pinned(Some(photo));
+        self.photo_viewer = Some(PhotoViewer {
+            photo,
+            width,
+            height,
+            caption,
+        });
+        self.photo_focus.open(window, cx);
+        cx.notify();
+    }
+
+    /// Closes the full-size photo lightbox through the single close path.
+    pub(super) fn close_photo(&mut self, window: &mut Window, cx: &mut Context<'_, Root>) {
+        if self.photo_viewer.take().is_none() {
+            return;
+        }
+        self.photos.set_pinned(None);
+        self.photo_focus.close(window, cx);
+        self.overlay_closed(window, cx);
+        cx.notify();
+    }
+
+    /// Releases GPU textures for evicted or cleared photos.
+    pub(super) fn drop_images(
+        images: Vec<std::sync::Arc<gpui::RenderImage>>,
+        window: &mut Window,
+        cx: &mut Context<'_, Root>,
+    ) {
+        for image in images {
+            cx.drop_image(image, Some(window));
         }
     }
 
@@ -410,6 +460,8 @@ impl Session {
     /// state is `ChatShell::reset`.
     fn reset_account(&mut self, window: &mut Window, cx: &mut Context<'_, Root>) {
         self.shell.reset();
+        self.photo_viewer = None;
+        Self::drop_images(self.photos.clear(), window, cx);
         self.composer
             .update(cx, |input, cx| input.clear(window, cx));
         // The next account starts with no credential or code typed for this
@@ -455,6 +507,7 @@ impl Session {
         self.closing != Closing::Open
             || self.settings == SettingsPanel::Open
             || self.confirming_logout()
+            || self.photo_viewer.is_some()
     }
 
     pub(super) fn set_settings(&mut self, panel: SettingsPanel) {

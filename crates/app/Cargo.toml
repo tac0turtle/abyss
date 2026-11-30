@@ -12,6 +12,9 @@ abyss-core = { path = "../core" }
 gpui.workspace = true
 gpui_platform.workspace = true
 futures = { version = "0.3", default-features = false, features = ["std"] }
+# Wrapping core's pre-decoded pixel buffers into GPUI RenderImages; no decoders here.
+image = { version = "0.25", default-features = false }
+smallvec = "1"
 # Local times and dates (plan section 8); already in the tree via grammers.
 jiff = "0.2.40"
 # getuid (owner checks, task 9c) and the small files' open flags; already in the tree via core.

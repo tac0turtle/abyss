@@ -22,13 +22,15 @@ use grammers_client::tl;
 use super::errors::{backend_error, kind};
 use super::invoke::{Invoke, RetryClass, call};
 use super::map::{self, Directory, input_channel};
+use super::media::{self, PhotoRegistry};
 use super::pins::Pins;
 use crate::backend::{
     BackendError, DialogsCursor, DialogsPage, HistoryPage, HistoryQuery, NotifyScope, NotifyTarget,
     RejectReason, TopicsById, TopicsCursor, TopicsPage,
 };
 use crate::model::{
-    ChatFolder, ChatId, ChatSummary, FolderEdit, MsgId, PeerFolder, PeerKind, ThreadKey, TopicId,
+    ChatFolder, ChatId, ChatSummary, FolderEdit, MsgId, PeerFolder, PeerKind, PhotoId, ThreadKey,
+    TopicId,
 };
 use crate::session::{AbyssSession, PinRequest, Pinned};
 use crate::store::{MAX_PEER_DIALOGS, MAX_TOPICS_BY_ID};
@@ -383,6 +385,7 @@ pub(crate) struct Calls<I> {
     /// at all; a desired peer those make addressable is pinned inside the
     /// peer map (`session::PinRequest`), with no other lock taken.
     pins: Mutex<Pins>,
+    photos: Arc<PhotoRegistry>,
 }
 
 impl<I> std::fmt::Debug for Calls<I> {
@@ -461,12 +464,22 @@ impl<I> Calls<I> {
 impl<I: Invoke> Calls<I> {
     /// Calls over `session`, whose current pins (the inherited ones) stay as
     /// they are until core's first [`Self::retain`].
+    #[cfg(test)]
     pub(crate) fn new(invoker: I, session: Arc<AbyssSession>) -> Self {
+        Self::with_photos(invoker, session, Arc::new(PhotoRegistry::default()))
+    }
+
+    pub(crate) fn with_photos(
+        invoker: I,
+        session: Arc<AbyssSession>,
+        photos: Arc<PhotoRegistry>,
+    ) -> Self {
         let pins = Pins::new(session.pinned_ids());
         Self {
             invoker,
             session,
             pins: Mutex::new(pins),
+            photos,
         }
     }
 
@@ -684,9 +697,21 @@ impl<I: Invoke> Calls<I> {
         .map_err(|e| fail(&e))?;
         let limit = usize::try_from(offsets.limit).unwrap_or(0);
         let parts = map::messages_parts(&resp, limit).map_err(|map::Oversized| oversized())?;
+        for raw in parts.messages {
+            self.photos.remember_message(raw);
+        }
         let dir = Directory::from_lists(parts.users, parts.chats);
         self.remember(&dir, &[]);
         Ok(map::history(&parts, &dir, thread, query, limit))
+    }
+
+    pub(crate) async fn download_photo(
+        &self,
+        chat: ChatId,
+        msg: MsgId,
+        photo: PhotoId,
+    ) -> Result<Vec<u8>, BackendError> {
+        media::download_photo(&self.invoker, &self.session, &self.photos, chat, msg, photo).await
     }
 
     /// One attempt of a logical send. Never retried here: core retries with

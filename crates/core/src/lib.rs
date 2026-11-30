@@ -8,6 +8,7 @@ pub mod cache;
 mod core;
 pub mod credentials;
 pub mod events;
+pub mod media;
 pub mod model;
 pub mod rich_text;
 pub mod sanitize;

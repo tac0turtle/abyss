@@ -1,8 +1,8 @@
 //! Commands the UI sends to core and events core sends back.
 
 use crate::model::{
-    ChatFolder, ChatId, ChatSummary, FolderEdit, LocalId, Message, MsgId, PeerFolder, ThreadKey,
-    Topic, TopicGone, TopicId, TopicOrder,
+    ChatFolder, ChatId, ChatSummary, DecodedImage, FolderEdit, LocalId, Message, MsgId, PeerFolder,
+    PhotoId, ThreadKey, Topic, TopicGone, TopicId, TopicOrder,
 };
 use crate::store::{ForumStatus, TopicsGen, ViewGen};
 
@@ -129,6 +129,14 @@ pub enum Command {
     /// Reads the logout-pending marker again after startup could not
     /// ([`AuthState::StartupBlocked`]).
     RetryStartup,
+    /// Loads a picture from the encrypted media cache or Telegram, decodes and
+    /// downscales it through the hardened pure-Rust pipeline, and answers with
+    /// [`Event::PhotoLoaded`] or [`Event::PhotoFailed`]. Single-flight per `photo`.
+    LoadPhoto {
+        chat: ChatId,
+        msg: MsgId,
+        photo: PhotoId,
+    },
 }
 
 impl std::fmt::Debug for Command {
@@ -186,6 +194,12 @@ impl std::fmt::Debug for Command {
             Self::RetryCredentialSave => f.write_str("RetryCredentialSave"),
             Self::Back => f.write_str("Back"),
             Self::RetryStartup => f.write_str("RetryStartup"),
+            Self::LoadPhoto { chat, msg, photo } => f
+                .debug_struct("LoadPhoto")
+                .field("chat", chat)
+                .field("msg", msg)
+                .field("photo", photo)
+                .finish(),
         }
     }
 }
@@ -537,6 +551,16 @@ pub enum Event {
         local_id: LocalId,
         state: SendState,
     },
+    /// A requested picture was loaded and decoded.
+    PhotoLoaded {
+        photo: PhotoId,
+        image: DecodedImage,
+    },
+    /// A requested picture could not be loaded or decoded.
+    PhotoFailed {
+        photo: PhotoId,
+        error: UserError,
+    },
     Error(UserError),
 }
 
@@ -581,6 +605,7 @@ impl Event {
                     + topics.iter().map(Topic::retained_bytes).sum::<usize>()
             }
             Event::TopicBumped { topic, .. } => topic.retained_bytes(),
+            Event::PhotoLoaded { image, .. } => image.rgba.len(),
             _ => 0,
         }
     }

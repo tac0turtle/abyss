@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use abyss_core::SendError;
 use abyss_core::api::{Command, ConnState, Event, LoadTarget, SendState, UserError, WindowState};
-use abyss_core::model::{ChatId, LocalId, ThreadKey, TopicId};
+use abyss_core::model::{ChatId, LocalId, MsgId, PhotoId, ThreadKey, TopicId};
 use gpui::{App, Context, FocusHandle, Focusable, Subscription, WeakEntity, Window};
 
 use super::Root;
@@ -193,6 +193,27 @@ impl Session {
         window: &mut Window,
         cx: &mut Context<'_, Root>,
     ) {
+        match event {
+            Event::PhotoLoaded { photo, image } => {
+                let evicted = self.photos.insert_loaded(photo, &image);
+                Self::drop_images(evicted, window, cx);
+                cx.notify();
+            }
+            Event::PhotoFailed { photo, error } => {
+                let evicted = self.photos.mark_failed(photo, error);
+                Self::drop_images(evicted, window, cx);
+                cx.notify();
+            }
+            event => self.apply_non_photo_event(event, window, cx),
+        }
+    }
+
+    fn apply_non_photo_event(
+        &mut self,
+        event: Event,
+        window: &mut Window,
+        cx: &mut Context<'_, Root>,
+    ) {
         let flood = matches!(
             event,
             Event::SendState {
@@ -262,7 +283,8 @@ impl Session {
         }
         if online {
             // Back online (a fresh trigger): redraw, so the frame check asks
-            // for what gave up meanwhile.
+            // for what gave up meanwhile, including failed photos.
+            self.photos.clear_transient_failures();
             cx.notify();
         }
         self.fix_pane(window, cx);
@@ -284,7 +306,59 @@ impl Session {
         self.drive(OnRefusal::Quiet, window, cx, |s, admit| {
             s.frame_seen(seen, now, admit)
         });
+        self.request_visible_photos(seen, window, cx);
         self.fix_pane(window, cx);
+    }
+
+    /// Requests visible photos (and a small lookahead band) not yet loaded.
+    fn request_visible_photos(
+        &mut self,
+        seen: Option<crate::chat::viewport::Seen>,
+        window: &mut Window,
+        cx: &mut Context<'_, Root>,
+    ) {
+        if self.shell.is_stopped() {
+            return;
+        }
+        let mut started = false;
+        for (chat, msg, photo) in self.shell.visible_photos(seen) {
+            if !self.photos.needs_load(photo) {
+                continue;
+            }
+            if admit(&self.core, Command::LoadPhoto { chat, msg, photo }).is_ok() {
+                let evicted = self.photos.mark_loading(photo);
+                Self::drop_images(evicted, window, cx);
+                started = true;
+            } else {
+                break;
+            }
+        }
+        if started {
+            cx.notify();
+        }
+    }
+
+    /// Retries loading a failed photo after the user activates its retry button.
+    pub(super) fn retry_photo(
+        &mut self,
+        chat: ChatId,
+        msg: MsgId,
+        photo: PhotoId,
+        window: &mut Window,
+        cx: &mut Context<'_, Root>,
+    ) {
+        if self.shell.is_stopped() {
+            return;
+        }
+        self.photos.clear_failure(photo);
+        match admit(&self.core, Command::LoadPhoto { chat, msg, photo }) {
+            Ok(()) => {
+                let evicted = self.photos.mark_loading(photo);
+                Self::drop_images(evicted, window, cx);
+                cx.notify();
+            }
+            Err(refused) => self.show_refused(refused, window, cx),
+        }
     }
 
     fn on_activation(&mut self, window: &mut Window, cx: &mut Context<'_, Root>) {

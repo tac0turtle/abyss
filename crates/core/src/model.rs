@@ -609,16 +609,77 @@ pub enum MediaKind {
     Other,
 }
 
+/// Whether a viewable picture came from Telegram's photo pipeline or an
+/// uncompressed image document. Keeps ids distinct across entity namespaces.
+#[derive(
+    serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord,
+)]
+pub enum PhotoKind {
+    Photo,
+    Document,
+}
+
+/// Identifies a viewable picture for download and cache lookup. Contains no
+/// access hashes or file references; those stay inside the backend.
+#[derive(
+    serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord,
+)]
+pub struct PhotoId {
+    pub kind: PhotoKind,
+    pub id: i64,
+}
+
+/// Display metadata of a viewable picture in a message.
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Photo {
+    pub id: PhotoId,
+    /// Display aspect dimensions from Telegram, bounded to [`crate::media::MAX_SOURCE_EDGE`].
+    pub width: u32,
+    pub height: u32,
+    /// Whether the sender hid the picture behind a spoiler.
+    pub spoiler: bool,
+}
+
+impl Photo {
+    pub fn is_valid(&self) -> bool {
+        let max = crate::media::MAX_SOURCE_EDGE;
+        self.width > 0 && self.height > 0 && self.width <= max && self.height <= max
+    }
+}
+
+/// A decoded, validated, downscaled image ready to render (RGBA8).
+#[derive(Clone, PartialEq, Eq)]
+pub struct DecodedImage {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: std::sync::Arc<[u8]>,
+}
+
+impl std::fmt::Debug for DecodedImage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DecodedImage")
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .field("bytes", &self.rgba.len())
+            .finish()
+    }
+}
+
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub enum Body {
     Text(RichText),
-    /// Inert placeholder: media is never downloaded or decoded in Stage 1.
+    /// Inert placeholder for non-image media (or expired/TTL photos).
     Media {
         kind: MediaKind,
         caption: RichText,
     },
     Service(String),
     Unsupported,
+    /// A viewable picture (photo or static image document) with optional caption.
+    Photo {
+        photo: Photo,
+        caption: RichText,
+    },
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -683,6 +744,7 @@ impl Message {
             }
             Body::Service(s) => s.capacity(),
             Body::Unsupported => 0,
+            Body::Photo { caption, .. } => caption.retained_bytes(),
         };
         MESSAGE_OVERHEAD + sender + body
     }
@@ -708,6 +770,7 @@ impl Preview {
         match &m.body {
             Body::Text(rt) => Preview::Text(clean(&rt.excerpt(), MAX_PREVIEW_BYTES)),
             Body::Media { kind, .. } => Preview::Media(kind.clone()),
+            Body::Photo { .. } => Preview::Media(MediaKind::Photo),
             Body::Service(_) | Body::Unsupported => Preview::Service,
         }
     }
@@ -736,6 +799,7 @@ impl Message {
         let body_ok = match &self.body {
             Body::Text(_) | Body::Unsupported => true,
             Body::Media { kind, .. } => kind.is_valid(),
+            Body::Photo { photo, .. } => photo.is_valid(),
             Body::Service(s) => is_clean(s, MAX_SERVICE_BYTES),
         };
         sender_ok && body_ok

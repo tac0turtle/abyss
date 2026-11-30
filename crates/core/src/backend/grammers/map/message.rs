@@ -57,12 +57,23 @@ fn regular(m: &tl::types::Message, dir: &Directory) -> Option<Message> {
         return None;
     }
     let text = rich(&m.message, m.entities.as_deref());
-    let body = match m.media.as_ref().and_then(media_kind) {
-        Some(kind) => Body::Media {
-            kind,
+    let body = if let Some((photo, _)) = m
+        .media
+        .as_ref()
+        .and_then(super::super::media::extract_photo)
+    {
+        Body::Photo {
+            photo,
             caption: text,
-        },
-        None => Body::Text(text),
+        }
+    } else {
+        match m.media.as_ref().and_then(media_kind) {
+            Some(kind) => Body::Media {
+                kind,
+                caption: text,
+            },
+            None => Body::Text(text),
+        }
     };
     let (reply_to, topic) = kept(reply_and_topic(m.reply_to.as_ref()))?;
     Some(Message {

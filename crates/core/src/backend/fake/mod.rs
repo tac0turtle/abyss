@@ -29,7 +29,7 @@ use crate::api::{ApiCredentials, CodeDelivery, NextDelivery, PasswordBuf};
 use crate::credentials::{CredentialSlot, EnvResolution};
 use crate::model::{
     Body, ChatFolder, ChatId, ChatKind, ChatSummary, FolderEdit, FolderRules, Message, MsgId,
-    PeerFolder, PeerKind, ReadState, ThreadKey, TopicId, TopicOrder, TopicSnapshot,
+    PeerFolder, PeerKind, PhotoId, ReadState, ThreadKey, TopicId, TopicOrder, TopicSnapshot,
 };
 use crate::rich_text::RichText;
 use crate::session::AbyssSession;
@@ -76,6 +76,8 @@ pub enum Op {
     TopicsById,
     /// `messages.getPeerDialogs`.
     PeerDialogs,
+    /// `upload.getFile` for a viewable picture.
+    DownloadPhoto,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -178,6 +180,8 @@ pub struct FakeScript {
     /// Per forum, whether the account may post in closed topics (default
     /// [`PostClosed::Refused`]).
     pub post_closed: HashMap<ChatId, PostClosed>,
+    /// Raw encoded bytes (JPEG/PNG/WebP) served for each scripted [`PhotoId`].
+    pub photos: HashMap<PhotoId, Vec<u8>>,
     pub latency: Duration,
     pub login: FakeLogin,
     /// What the environment says about credentials. The default is a valid
@@ -197,6 +201,7 @@ impl Default for FakeScript {
             topics: HashMap::new(),
             topic_order: HashMap::new(),
             post_closed: HashMap::new(),
+            photos: HashMap::new(),
             latency: Duration::ZERO,
             login: FakeLogin::default(),
             env: EnvResolution::Pair(fake_credentials()),
@@ -468,6 +473,8 @@ struct State {
     /// Folder writes sent but not landed (`Fault::LandsLate`).
     in_transit: Vec<(i32, Option<ChatFolder>)>,
     history: HashMap<ChatId, Vec<Message>>,
+    photos: HashMap<PhotoId, Vec<u8>>,
+    photo_log: Vec<(ChatId, MsgId, PhotoId)>,
     /// History calls that reached the server, in arrival order (capped).
     history_log: Vec<(ThreadKey, HistoryQuery)>,
     faults: HashMap<Op, VecDeque<Fault>>,
@@ -572,6 +579,7 @@ impl FakeBackend {
                 notify_users: script.notify_users,
                 notify_groups: script.notify_groups,
                 history: script.history,
+                photos: script.photos,
                 topics: script.topics,
                 topic_order: script.topic_order,
                 post_closed: script.post_closed,
@@ -649,6 +657,16 @@ impl Drop for RunnerGuard {
 }
 
 impl FakeHandle {
+    pub fn photo_calls(&self) -> Vec<(ChatId, MsgId, PhotoId)> {
+        self.shared.with(|s| s.photo_log.clone())
+    }
+
+    pub fn set_photo(&self, id: PhotoId, bytes: Vec<u8>) {
+        self.shared.with(|s| {
+            s.photos.insert(id, bytes);
+        });
+    }
+
     #[cfg(test)]
     pub(crate) async fn push_stream_item(&self, item: StreamItem) {
         self.stream.send(StreamCmd::Item(item)).await.unwrap();
@@ -1587,6 +1605,23 @@ impl Client for FakeClient {
         self.shared.with(|s| push_capped(&mut s.peer_log, record));
         self.snapshot(Op::PeerDialogs, |s| topics::peer_dialogs(s, chats))
             .await
+    }
+
+    async fn download_photo(
+        &self,
+        chat: ChatId,
+        msg: MsgId,
+        photo: PhotoId,
+    ) -> Result<Vec<u8>, BackendError> {
+        let _g = self.enter(Op::DownloadPhoto).await?;
+        self.shared
+            .with(|s| push_capped(&mut s.photo_log, (chat, msg, photo)));
+        self.shared.with(|s| {
+            s.photos
+                .get(&photo)
+                .cloned()
+                .ok_or(BackendError::Rejected(RejectReason::Other))
+        })
     }
 
     fn retain_peers(&self, required: &[ChatId]) {

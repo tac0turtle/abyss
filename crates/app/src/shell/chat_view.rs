@@ -7,14 +7,14 @@ use std::ops::Range;
 use std::time::Instant;
 
 use abyss_core::model::{
-    Body, ChatId, ChatKind, ChatSummary, LocalId, MediaKind, Message, MsgId, PeerKind, Topic,
+    Body, ChatId, ChatKind, ChatSummary, LocalId, MediaKind, Message, MsgId, PeerKind, Photo, Topic,
 };
 use abyss_core::rich_text::RichText;
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Div, ElementId, FocusHandle, FontWeight, Hsla,
-    KeyDownEvent, ListOffset, ListState, MouseButton, Rgba, Role, SharedString, Stateful,
-    StyledText, WeakEntity, Window, canvas, div, font, list, prelude::*, px, transparent_black,
-    uniform_list,
+    KeyDownEvent, ListOffset, ListState, MouseButton, ObjectFit, Rgba, Role, SharedString,
+    Stateful, StyledText, WeakEntity, Window, canvas, div, font, img, list, prelude::*, px,
+    transparent_black, uniform_list,
 };
 use jiff::tz::TimeZone;
 
@@ -26,6 +26,7 @@ use super::{ReturnToRow, Root, State};
 use crate::chat::inline::Inline;
 use crate::chat::list::{ArchiveEntry, Shown, SidebarRow, Tab, View};
 use crate::chat::messages::MessageWindow;
+use crate::chat::photos::{self, PhotoState, PhotoStore};
 use crate::chat::rich::{self, Click, Fonts, Palette, Spoilers};
 use crate::chat::sends::Echo;
 use crate::chat::{ChatShell, Composer, Pane, Row, copy, format, list as chat_list, topics};
@@ -893,6 +894,7 @@ fn message_row(
         tz: format::local_tz(),
         groupish: chat.is_some_and(|c| !matches!(c.kind, ChatKind::Private { .. } | ChatKind::Bot)),
         title: chat.map(|c| c.title.clone()).unwrap_or_default(),
+        photos: &session.photos,
     };
     let ids = Ids::of(&row);
     let prev_date = ix
@@ -919,7 +921,7 @@ fn message_row(
             let reply = m
                 .reply_to
                 .and_then(|r| shell.window().and_then(|w| w.by_id(r)));
-            ctx.message(ids.item, m, shell.spoilers(m.id), reply)
+            ctx.message(ids.item, m, shell.spoilers(m.id), reply, cx)
         }
         Row::Echo(e) => echo_row(ids.item, e, &theme, cx),
     };
@@ -1037,11 +1039,39 @@ fn media_chip(kind: &MediaKind, ink: Rgba, theme: &Theme) -> Stateful<Div> {
         .child(format!("[{}]", copy::media_label(kind)))
 }
 
+/// Non-interactive photo box (loading or permanently unavailable) sized to the
+/// picture's final inline bounds so the message list never jumps on arrival.
+fn photo_placeholder(
+    id: ElementId,
+    (w, h): (f32, f32),
+    label: &'static str,
+    side: Side,
+    theme: &Theme,
+) -> AnyElement {
+    let ink = theme.bubble_ink(side);
+    div()
+        .id(id)
+        .role(Role::Label)
+        .aria_value(label)
+        .w(px(w))
+        .h(px(h))
+        .rounded_md()
+        .border_1()
+        .border_color(theme.line(ink))
+        .bg(theme::faded(ink, theme::HEADER_WASH))
+        .flex()
+        .justify_center()
+        .items_center()
+        .child(muted_in(label, side, theme).text_xs())
+        .into_any_element()
+}
+
 /// A reply's quoted message, as the quote shows it.
 fn quote_text(target: &Message) -> SharedString {
     match &target.body {
         Body::Text(_) => chat_list::preview_text(Some(&abyss_core::model::Preview::of(target))),
         Body::Media { kind, .. } => format!("[{}]", copy::media_label(kind)).into(),
+        Body::Photo { .. } => format!("[{}]", copy::PHOTO).into(),
         Body::Service(_) | Body::Unsupported => copy::SERVICE_FALLBACK.into(),
     }
 }
@@ -1071,7 +1101,7 @@ fn service_row(id: ElementId, text: &str, theme: &Theme) -> AnyElement {
 }
 
 /// Per-row rendering context.
-struct RowCtx {
+struct RowCtx<'a> {
     this: WeakEntity<Root>,
     theme: Theme,
     tz: TimeZone,
@@ -1079,9 +1109,10 @@ struct RowCtx {
     groupish: bool,
     /// The open chat's title, who an incoming message of a private chat is from.
     title: String,
+    photos: &'a PhotoStore,
 }
 
-impl RowCtx {
+impl RowCtx<'_> {
     /// A day separator when this row starts a new local day.
     fn separator(&self, ids: &Ids, date: i64, prev: Option<i64>) -> Option<Div> {
         let day = format::day(date, &self.tz)?;
@@ -1106,6 +1137,7 @@ impl RowCtx {
         m: &Message,
         spoilers: Spoilers,
         reply: Option<&Message>,
+        cx: &mut Context<'_, Root>,
     ) -> AnyElement {
         if let Body::Service(text) = &m.body {
             return service_row(id, text, &self.theme);
@@ -1117,11 +1149,7 @@ impl RowCtx {
         };
         let time = format::time_of_day(m.date, &self.tz);
         let quote = reply.map(quote_text);
-        let (spoken, body) = self.body(m, spoilers, side);
-        let media = match &m.body {
-            Body::Media { kind, .. } => Some(copy::media_not_shown(kind)),
-            _ => None,
-        };
+        let (media, spoken, body) = self.body(m, spoilers, side, cx);
         let parts: Vec<&str> = media
             .as_deref()
             .into_iter()
@@ -1160,37 +1188,49 @@ impl RowCtx {
         in_bubble(item, side, &self.theme, header, content)
     }
 
-    /// What a message says, as words for the screen reader and as it is drawn.
+    /// What a message says, as `(media_label, text_label, element)`.
     fn body<'m>(
         &self,
         m: &'m Message,
         spoilers: Spoilers,
         side: Side,
-    ) -> (Option<Cow<'m, str>>, AnyElement) {
+        cx: &mut Context<'_, Root>,
+    ) -> (Option<Cow<'static, str>>, Option<Cow<'m, str>>, AnyElement) {
         match &m.body {
             // Told apart before: a service message has no bubble.
-            Body::Service(_) => (None, div().into_any_element()),
+            Body::Service(_) => (None, None, div().into_any_element()),
             Body::Text(rt) => {
                 let (spoken, body) = self.rich(m.id, rt, spoilers, side);
-                (Some(spoken), body)
+                (None, Some(spoken), body)
+            }
+            Body::Photo { photo, caption } => {
+                let (label, photo_el) = self.photo(m, photo, caption, spoilers, side, cx);
+                let (spoken, caption_el) = self.caption(m.id, caption, spoilers, side);
+                let body = div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(photo_el)
+                    .children(caption_el);
+                (Some(Cow::Borrowed(label)), spoken, body.into_any_element())
             }
             Body::Media { kind, caption } => {
                 let chip = media_chip(kind, self.theme.bubble_ink(side), &self.theme);
-                let (spoken, caption) = if caption.text().is_empty() {
-                    (None, None)
-                } else {
-                    let (spoken, caption) = self.rich(m.id, caption, spoilers, side);
-                    (Some(spoken), Some(caption))
-                };
+                let (spoken, caption_el) = self.caption(m.id, caption, spoilers, side);
                 let body = div()
                     .flex()
                     .flex_col()
                     .gap_1()
                     .child(chip)
-                    .children(caption);
-                (spoken, body.into_any_element())
+                    .children(caption_el);
+                (
+                    Some(Cow::Owned(copy::media_not_shown(kind))),
+                    spoken,
+                    body.into_any_element(),
+                )
             }
             Body::Unsupported => (
+                None,
                 Some(Cow::Borrowed(copy::UNSUPPORTED)),
                 div()
                     .opacity(self.theme.quiet_in(side))
@@ -1199,6 +1239,153 @@ impl RowCtx {
                     .into_any_element(),
             ),
         }
+    }
+
+    fn caption<'m>(
+        &self,
+        id: MsgId,
+        caption: &'m RichText,
+        spoilers: Spoilers,
+        side: Side,
+    ) -> (Option<Cow<'m, str>>, Option<AnyElement>) {
+        if caption.text().is_empty() {
+            (None, None)
+        } else {
+            let (spoken, el) = self.rich(id, caption, spoilers, side);
+            (Some(spoken), Some(el))
+        }
+    }
+
+    fn photo(
+        &self,
+        m: &Message,
+        photo: &Photo,
+        caption: &RichText,
+        spoilers: Spoilers,
+        side: Side,
+        cx: &mut Context<'_, Root>,
+    ) -> (&'static str, AnyElement) {
+        let dims = photos::inline_size(photo.width, photo.height);
+        let id = ElementId::NamedInteger("photo".into(), u64::try_from(m.id.0).unwrap_or_default());
+        if photo.spoiler && spoilers == Spoilers::Hidden {
+            return (
+                copy::PHOTO_SPOILER_LABEL,
+                self.photo_spoiler(id, dims, m.id, side, cx),
+            );
+        }
+        match self.photos.get(photo.id) {
+            Some(PhotoState::Ready(render_image)) => (
+                copy::PHOTO,
+                self.photo_ready(id, dims, photo, caption, render_image, side, cx),
+            ),
+            Some(PhotoState::Failed(err)) if !photos::is_permanent_failure(*err) => (
+                copy::PHOTO_FAILED_LABEL,
+                self.photo_retry(id, dims, m.thread.chat, m.id, photo.id, side, cx),
+            ),
+            Some(PhotoState::Failed(_)) => (
+                copy::PHOTO_UNAVAILABLE,
+                photo_placeholder(id, dims, copy::PHOTO_UNAVAILABLE, side, &self.theme),
+            ),
+            None | Some(PhotoState::Loading) => (
+                copy::PHOTO_LOADING_LABEL,
+                photo_placeholder(id, dims, copy::PHOTO_LOADING, side, &self.theme),
+            ),
+        }
+    }
+
+    fn photo_spoiler(
+        &self,
+        id: ElementId,
+        (w, h): (f32, f32),
+        msg_id: MsgId,
+        side: Side,
+        cx: &mut Context<'_, Root>,
+    ) -> AnyElement {
+        let cover = a11y::control(id, Role::Button, copy::PHOTO_SPOILER_LABEL)
+            .w(px(w))
+            .h(px(h))
+            .rounded_md()
+            .bg(self.theme.spoiler(side))
+            .flex()
+            .justify_center()
+            .items_center()
+            .cursor_pointer()
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(self.theme.surface)
+                    .child(copy::PHOTO_SPOILER),
+            );
+        let cover = a11y::on_activate_in(cover, cx, move |root, _, cx| {
+            root.with_session(|s, _| s.shell.reveal(msg_id), cx);
+            cx.notify();
+        });
+        a11y::focus_ring(cover, self.theme.bubble_ink(side)).into_any_element()
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "pure view helper")]
+    fn photo_ready(
+        &self,
+        id: ElementId,
+        (w, h): (f32, f32),
+        photo: &Photo,
+        caption: &RichText,
+        render_image: &std::sync::Arc<gpui::RenderImage>,
+        side: Side,
+        cx: &mut Context<'_, Root>,
+    ) -> AnyElement {
+        let photo_id = photo.id;
+        let (nw, nh) = (photo.width, photo.height);
+        let caption_text =
+            (!caption.text().is_empty()).then(|| SharedString::from(caption.excerpt()));
+        let button = a11y::control(id, Role::Button, copy::PHOTO_VIEW_FULL)
+            .w(px(w))
+            .h(px(h))
+            .rounded_md()
+            .overflow_hidden()
+            .cursor_pointer()
+            .child(
+                img(std::sync::Arc::clone(render_image))
+                    .w(px(w))
+                    .h(px(h))
+                    .rounded_md()
+                    .object_fit(ObjectFit::Cover),
+            );
+        let button = a11y::on_activate_in(button, cx, move |root, window, cx| {
+            let cap = caption_text.clone();
+            root.with_session(|s, cx| s.open_photo(photo_id, nw, nh, cap, window, cx), cx);
+        });
+        a11y::focus_ring(button, self.theme.bubble_ink(side)).into_any_element()
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "pure view helper")]
+    fn photo_retry(
+        &self,
+        id: ElementId,
+        (w, h): (f32, f32),
+        chat: ChatId,
+        msg: MsgId,
+        photo_id: abyss_core::model::PhotoId,
+        side: Side,
+        cx: &mut Context<'_, Root>,
+    ) -> AnyElement {
+        let ink = self.theme.bubble_ink(side);
+        let box_el = a11y::control(id, Role::Button, copy::PHOTO_FAILED_LABEL)
+            .w(px(w))
+            .h(px(h))
+            .rounded_md()
+            .border_1()
+            .border_color(self.theme.line(ink))
+            .bg(theme::faded(ink, theme::HEADER_WASH))
+            .flex()
+            .justify_center()
+            .items_center()
+            .cursor_pointer()
+            .child(muted_in(copy::PHOTO_FAILED_RETRY, side, &self.theme).text_xs());
+        let box_el = a11y::on_activate_in(box_el, cx, move |root, window, cx| {
+            root.with_session(|s, cx| s.retry_photo(chat, msg, photo_id, window, cx), cx);
+        });
+        a11y::focus_ring(box_el, ink).into_any_element()
     }
 
     /// Formatted text: a link click copies its target (links never open), a

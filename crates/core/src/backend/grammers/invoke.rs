@@ -31,6 +31,20 @@ pub(crate) trait Invoke: Send + Sync + 'static {
     where
         R: tl::RemoteCall + Send + Sync,
         R::Return: Send;
+
+    /// Sends one TL request to a specific data center (used for file downloads
+    /// and cross-DC authorization imports). Defaults to [`Self::invoke`].
+    fn invoke_in_dc<R>(
+        &self,
+        _dc_id: i32,
+        request: &R,
+    ) -> impl Future<Output = Result<R::Return, InvocationError>> + Send
+    where
+        R: tl::RemoteCall + Send + Sync,
+        R::Return: Send,
+    {
+        self.invoke(request)
+    }
 }
 
 impl Invoke for grammers_client::Client {
@@ -43,6 +57,18 @@ impl Invoke for grammers_client::Client {
         R::Return: Send,
     {
         grammers_client::Client::invoke(self, request)
+    }
+
+    fn invoke_in_dc<R>(
+        &self,
+        dc_id: i32,
+        request: &R,
+    ) -> impl Future<Output = Result<R::Return, InvocationError>> + Send
+    where
+        R: tl::RemoteCall + Send + Sync,
+        R::Return: Send,
+    {
+        grammers_client::Client::invoke_in_dc(self, dc_id, request)
     }
 }
 
@@ -106,6 +132,39 @@ where
             code = rpc_code(&err),
             retry = wait.is_some(),
             "telegram call failed"
+        );
+        match wait {
+            Some(d) => tokio::time::sleep(d).await,
+            None => return Err(err),
+        }
+    }
+}
+
+/// Like [`call`], but targets `dc_id` (for `upload.getFile` and cross-DC auth).
+pub(crate) async fn call_in_dc<I, R>(
+    invoker: &I,
+    dc_id: i32,
+    class: RetryClass,
+    request: &R,
+) -> Result<R::Return, InvocationError>
+where
+    I: Invoke,
+    R: tl::RemoteCall + Send + Sync,
+    R::Return: Send,
+{
+    let mut budget = Budget::default();
+    loop {
+        let err = match invoker.invoke_in_dc(dc_id, request).await {
+            Ok(v) => return Ok(v),
+            Err(e) => e,
+        };
+        let wait = budget.retry_after(class, kind(&err));
+        tracing::debug!(
+            error = loggable_name(&err),
+            code = rpc_code(&err),
+            dc_id,
+            retry = wait.is_some(),
+            "telegram dc call failed"
         );
         match wait {
             Some(d) => tokio::time::sleep(d).await,

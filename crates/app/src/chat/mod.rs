@@ -16,6 +16,7 @@ pub(crate) mod format;
 pub(crate) mod inline;
 pub(crate) mod list;
 pub(crate) mod messages;
+pub(crate) mod photos;
 pub(crate) mod retry;
 pub(crate) mod rich;
 pub(crate) mod sends;
@@ -546,6 +547,42 @@ impl ChatShell {
         self.window.as_ref()?.index_of(id)
     }
 
+    /// Viewable photos in and near the visible message rows (`seen`), in row
+    /// order, so the shell can request them ahead of scrolling into view.
+    pub(crate) fn visible_photos(
+        &self,
+        seen: Option<Seen>,
+    ) -> Vec<(ChatId, MsgId, abyss_core::model::PhotoId)> {
+        const LOOKAHEAD: usize = 5;
+        let Some(window) = self.window.as_ref() else {
+            return Vec::new();
+        };
+        let len = window.len();
+        if len == 0 {
+            return Vec::new();
+        }
+        let (start, end) = match seen {
+            Some(s) => {
+                let last = s.last_message.unwrap_or(s.first_row).min(len - 1);
+                (
+                    s.first_row.saturating_sub(LOOKAHEAD),
+                    last.saturating_add(LOOKAHEAD + 1).min(len),
+                )
+            }
+            None => (len.saturating_sub(LOOKAHEAD * 2), len),
+        };
+        let mut out = Vec::new();
+        for ix in start..end {
+            let Some(m) = window.get(ix) else {
+                continue;
+            };
+            if let abyss_core::model::Body::Photo { photo, .. } = &m.body {
+                out.push((m.thread.chat, m.id, photo.id));
+            }
+        }
+        out
+    }
+
     /// Applies a chat event from core. Other events are ignored.
     #[expect(
         clippy::too_many_lines,
@@ -672,7 +709,9 @@ impl ChatShell {
             | Event::ClearNotifications(_)
             | Event::NotifyDeleted { .. }
             | Event::InboxRead { .. }
-            | Event::LoadEnded { .. } => {}
+            | Event::LoadEnded { .. }
+            | Event::PhotoLoaded { .. }
+            | Event::PhotoFailed { .. } => {}
         }
     }
 

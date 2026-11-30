@@ -7,6 +7,7 @@ mod calls;
 mod errors;
 mod forum;
 mod map;
+mod media;
 mod pins;
 mod stream;
 

@@ -282,7 +282,10 @@ fn session_body(
     });
     let confirm =
         (live && session.confirming_logout()).then(|| logout_confirm(session, theme, window, cx));
-    let menu = (live && session.auth == AuthView::SignedIn && confirm.is_none())
+    let photo = (live && session.auth == AuthView::SignedIn && confirm.is_none())
+        .then(|| super::photo_viewer::overlay(session, theme, window, cx))
+        .flatten();
+    let menu = (live && session.auth == AuthView::SignedIn && confirm.is_none() && photo.is_none())
         .then(|| super::folder_menu::menu_overlay(session, theme, window, cx))
         .flatten();
     let credential = live
@@ -311,9 +314,10 @@ fn session_body(
         .child(behind_overlay(
             "session-body",
             base,
-            confirm.is_some() || menu.is_some(),
+            confirm.is_some() || photo.is_some() || menu.is_some(),
         ))
         .children(confirm)
+        .children(photo)
         .children(menu)
         .children(session_notice(session, theme))
         .into_any_element()

@@ -30,6 +30,7 @@ mod errors;
 mod feed;
 mod invoke;
 pub(crate) mod map;
+mod media;
 mod pins;
 mod stream;
 #[cfg(test)]
@@ -53,7 +54,7 @@ use super::{
 };
 use crate::api::{ApiCredentials, PasswordBuf};
 use crate::model::{
-    ChatFolder, ChatId, ChatSummary, FolderEdit, MsgId, PeerFolder, ThreadKey, TopicId,
+    ChatFolder, ChatId, ChatSummary, FolderEdit, MsgId, PeerFolder, PhotoId, ThreadKey, TopicId,
 };
 use crate::session::{AbyssSession, PersistHandle};
 use calls::Calls;
@@ -181,10 +182,17 @@ impl Backend for GrammersBackend {
                 auto_cache_peers: true,
             },
         );
-        let stream = feed::Feed::new(client.clone(), Arc::clone(&session), updates, resume);
+        let photos = Arc::new(media::PhotoRegistry::default());
+        let stream = feed::Feed::with_photos(
+            client.clone(),
+            Arc::clone(&session),
+            updates,
+            resume,
+            Arc::clone(&photos),
+        );
         Ok(Instance {
             client: GrammersClient {
-                calls: Calls::new(client, Arc::clone(&session)),
+                calls: Calls::with_photos(client, Arc::clone(&session), photos),
                 creds,
                 pool: handle.thin.clone(),
             },
@@ -343,6 +351,15 @@ impl Client for GrammersClient {
 
     async fn peer_dialogs(&self, chats: &[ChatId]) -> Result<Vec<ChatSummary>, BackendError> {
         self.calls.peer_dialogs(chats).await
+    }
+
+    async fn download_photo(
+        &self,
+        chat: ChatId,
+        msg: MsgId,
+        photo: PhotoId,
+    ) -> Result<Vec<u8>, BackendError> {
+        self.calls.download_photo(chat, msg, photo).await
     }
 
     fn retain_peers(&self, required: &[ChatId]) {

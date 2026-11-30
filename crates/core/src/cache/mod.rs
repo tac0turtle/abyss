@@ -34,10 +34,14 @@ pub(crate) use worker::{CacheCmd, open_blocking};
 
 /// Maximum logical bytes of cached message bodies.
 pub const MAX_CACHE_BYTES: u64 = 512 * 1024 * 1024;
+/// Maximum logical bytes of cached media blobs.
+pub const MAX_MEDIA_CACHE_BYTES: u64 = 256 * 1024 * 1024;
 /// Maximum cached messages per chat.
 pub const MAX_CACHED_PER_CHAT: u32 = 50_000;
 /// Rows larger than this are treated as corrupt and deleted without decoding.
 pub const MAX_ROW_BYTES: usize = 64 * 1024;
+/// Media blobs larger than this are treated as corrupt and deleted without decoding.
+pub const MAX_MEDIA_ROW_BYTES: usize = crate::media::MAX_CACHED_BLOB_BYTES;
 
 const DB_FILE: &str = "cache.db";
 const SIDE_FILES: [&str; 3] = ["cache.db-wal", "cache.db-shm", "cache.db-journal"];

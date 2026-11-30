@@ -513,11 +513,19 @@ impl<B: Backend> Actor<B> {
         if after == After::Rebuild {
             self.begin_catch_up();
         }
-        for (thread, dir) in self.begin_retire() {
+        let (waiting, photos) = self.begin_retire();
+        for (thread, dir) in waiting {
             // The UI keeps its window across a rebuild: tell it the loads it
             // waits on are gone, so its backoff and Retry take over (rounds
             // 20 and 22).
             self.history_ended(thread, dir, Some(UserError::Busy)).await;
+        }
+        for photo in photos {
+            self.emit(Event::PhotoFailed {
+                photo,
+                error: UserError::Network,
+            })
+            .await;
         }
         self.life.phase = Phase::Retiring(after);
         if after == After::Rebuild {
@@ -556,7 +564,9 @@ impl<B: Backend> Actor<B> {
     /// nothing answers or starts it again (task 10g). Distinct, at most
     /// `2 + MAX_DEFERRED`.
     #[must_use]
-    pub(super) fn begin_retire(&mut self) -> Vec<(ThreadKey, HistoryDir)> {
+    pub(super) fn begin_retire(
+        &mut self,
+    ) -> (Vec<(ThreadKey, HistoryDir)>, Vec<crate::model::PhotoId>) {
         self.cgen = ClientGen(self.cgen.0 + 1);
         self.boot = None;
         self.notices.retire(self.badges.now());
@@ -565,6 +575,7 @@ impl<B: Backend> Actor<B> {
         self.dialogs_busy = false;
         self.dialogs_queued = false;
         self.purge_queued();
+        let photos = self.media.drain_all();
         // The `peer_dialogs` call in flight is stale now: its kind checks go
         // back to the head of the FIFO, unspent (plan section 6.6).
         self.peer.drop_in_flight();
@@ -581,7 +592,7 @@ impl<B: Backend> Actor<B> {
                 waiting.push(target);
             }
         }
-        waiting
+        (waiting, photos)
     }
 
     async fn finish_retire(&mut self, retired: Retired, after: After) {

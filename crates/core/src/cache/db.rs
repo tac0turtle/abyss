@@ -12,13 +12,17 @@ use rusqlite::{
 };
 
 use super::census::{self, Open};
-use super::{CacheError, CacheKey, MAX_CACHE_BYTES, MAX_CACHED_PER_CHAT, MAX_ROW_BYTES};
+use super::{
+    CacheError, CacheKey, MAX_CACHE_BYTES, MAX_CACHED_PER_CHAT, MAX_MEDIA_CACHE_BYTES,
+    MAX_MEDIA_ROW_BYTES, MAX_ROW_BYTES,
+};
 use crate::model::{
-    ChatId, ChatSummary, Message, MsgId, PeerKind, ThreadKey, TopicId, group_by_chat,
+    ChatId, ChatSummary, Message, MsgId, PeerKind, PhotoId, PhotoKind, ThreadKey, TopicId,
+    group_by_chat,
 };
 use crate::store::MAX_DIALOGS;
 
-const SCHEMA_VERSION: i64 = 8;
+const SCHEMA_VERSION: i64 = 9;
 /// Version 2 replaced `Message::edited` with `edit_date`; version 1 message rows
 /// cannot be decoded, so they are dropped (the cache is disposable).
 const MIGRATE_1_TO_2: &str =
@@ -50,6 +54,11 @@ const MIGRATE_6_TO_7: &str = "BEGIN; DELETE FROM chats; PRAGMA user_version = 7;
 /// Version 8 persists the confirmed topic badge with its dialog version.
 /// Positional chat rows change; message rows remain compatible.
 const MIGRATE_7_TO_8: &str = "BEGIN; DELETE FROM chats; PRAGMA user_version = 8; COMMIT;";
+/// Version 9 adds the encrypted `media` table for validated, downscaled pictures.
+/// Existing chats and messages remain compatible.
+fn migrate_8_to_9() -> String {
+    format!("BEGIN; {MEDIA} PRAGMA user_version = 9; COMMIT;")
+}
 /// Messages deleted per eviction step.
 const EVICT_BATCH: i64 = 1000;
 /// Upper bound on eviction steps per call; exceeding it is reported, not hidden.
@@ -90,6 +99,15 @@ CREATE INDEX messages_account_id ON messages (id) WHERE kind IN (0, 1);
 CREATE INDEX messages_thread ON messages (kind, chat, topic, id);
 ";
 
+/// Validated, downscaled, re-encoded pictures, evicted least-recently-used.
+const MEDIA: &str = "
+CREATE TABLE IF NOT EXISTS media (
+    kind INTEGER NOT NULL, id INTEGER NOT NULL,
+    size INTEGER NOT NULL, last_access INTEGER NOT NULL, body BLOB NOT NULL,
+    PRIMARY KEY (kind, id)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS media_lru ON media (last_access);
+";
+
 /// SQL expression selecting `body` only if it is a blob within the row limit, so
 /// oversized values are never copied into Rust memory. Parameter `?{param}` must
 /// be bound to `MAX_ROW_BYTES`.
@@ -107,11 +125,25 @@ pub struct Cache {
     /// Sum of `messages.size`, as committed.
     bytes: u64,
     budget: u64,
+    /// Sum of `media.size`, as committed.
+    media_bytes: u64,
+    media_budget: u64,
     /// If the durable marker could not be written, serve no history from
     /// this connection for the rest of the session.
     history_disabled: bool,
     /// Census entry (see `census`). Must stay the last field.
     _entry: Open,
+}
+
+fn photo_kind_code(kind: PhotoKind) -> i64 {
+    match kind {
+        PhotoKind::Photo => 0,
+        PhotoKind::Document => 1,
+    }
+}
+
+fn media_row_limit() -> i64 {
+    i64::try_from(MAX_MEDIA_ROW_BYTES).unwrap_or(i64::MAX)
 }
 
 fn kind_code(kind: PeerKind) -> i64 {
@@ -312,10 +344,14 @@ impl Cache {
             conn.query_row("SELECT COALESCE(SUM(size), 0) FROM messages", [], |r| {
                 r.get(0)
             })?;
+        let media_bytes: i64 =
+            conn.query_row("SELECT COALESCE(SUM(size), 0) FROM media", [], |r| r.get(0))?;
         Ok(Self {
             conn,
             bytes: to_u64(bytes),
             budget: MAX_CACHE_BYTES,
+            media_bytes: to_u64(media_bytes),
+            media_budget: MAX_MEDIA_CACHE_BYTES,
             history_disabled: false,
             _entry: entry,
         })
@@ -378,70 +414,39 @@ impl Cache {
     }
 
     fn migrate(conn: &Connection) -> Result<(), CacheError> {
-        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        match version {
-            0 => {
-                conn.execute_batch(&format!(
-                    "BEGIN; {SCHEMA} {MESSAGES} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
-                ))?;
-                Ok(())
-            }
-            1 => {
-                conn.execute_batch(MIGRATE_1_TO_2)?;
-                conn.execute_batch(MIGRATE_2_TO_3)?;
-                conn.execute_batch(&migrate_3_to_4())?;
-                conn.execute_batch(MIGRATE_4_TO_5)?;
-                conn.execute_batch(MIGRATE_5_TO_6)?;
-                conn.execute_batch(MIGRATE_6_TO_7)?;
-                conn.execute_batch(MIGRATE_7_TO_8)?;
-                Ok(())
-            }
-            2 => {
-                conn.execute_batch(MIGRATE_2_TO_3)?;
-                conn.execute_batch(&migrate_3_to_4())?;
-                conn.execute_batch(MIGRATE_4_TO_5)?;
-                conn.execute_batch(MIGRATE_5_TO_6)?;
-                conn.execute_batch(MIGRATE_6_TO_7)?;
-                conn.execute_batch(MIGRATE_7_TO_8)?;
-                Ok(())
-            }
-            3 => {
-                conn.execute_batch(&migrate_3_to_4())?;
-                conn.execute_batch(MIGRATE_4_TO_5)?;
-                conn.execute_batch(MIGRATE_5_TO_6)?;
-                conn.execute_batch(MIGRATE_6_TO_7)?;
-                conn.execute_batch(MIGRATE_7_TO_8)?;
-                Ok(())
-            }
-            4 => {
-                conn.execute_batch(MIGRATE_4_TO_5)?;
-                conn.execute_batch(MIGRATE_5_TO_6)?;
-                conn.execute_batch(MIGRATE_6_TO_7)?;
-                conn.execute_batch(MIGRATE_7_TO_8)?;
-                Ok(())
-            }
-            5 => {
-                conn.execute_batch(MIGRATE_5_TO_6)?;
-                conn.execute_batch(MIGRATE_6_TO_7)?;
-                conn.execute_batch(MIGRATE_7_TO_8)?;
-                Ok(())
-            }
-            6 => {
-                conn.execute_batch(MIGRATE_6_TO_7)?;
-                conn.execute_batch(MIGRATE_7_TO_8)?;
-                Ok(())
-            }
-            7 => {
-                conn.execute_batch(MIGRATE_7_TO_8)?;
-                Ok(())
-            }
-            SCHEMA_VERSION => Ok(()),
-            other => Err(CacheError::UnknownSchema(other)),
+        let mut version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if version == 0 {
+            conn.execute_batch(&format!(
+                "BEGIN; {SCHEMA} {MESSAGES} {MEDIA} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
+            ))?;
+            return Ok(());
         }
+        if !(1..=SCHEMA_VERSION).contains(&version) {
+            return Err(CacheError::UnknownSchema(version));
+        }
+        while version < SCHEMA_VERSION {
+            match version {
+                1 => conn.execute_batch(MIGRATE_1_TO_2)?,
+                2 => conn.execute_batch(MIGRATE_2_TO_3)?,
+                3 => conn.execute_batch(&migrate_3_to_4())?,
+                4 => conn.execute_batch(MIGRATE_4_TO_5)?,
+                5 => conn.execute_batch(MIGRATE_5_TO_6)?,
+                6 => conn.execute_batch(MIGRATE_6_TO_7)?,
+                7 => conn.execute_batch(MIGRATE_7_TO_8)?,
+                8 => conn.execute_batch(&migrate_8_to_9())?,
+                other => return Err(CacheError::UnknownSchema(other)),
+            }
+            version += 1;
+        }
+        Ok(())
     }
 
     pub fn total_bytes(&self) -> u64 {
         self.bytes
+    }
+
+    pub fn media_bytes(&self) -> u64 {
+        self.media_bytes
     }
 
     /// Crypto-erase: closes the connection (SQLCipher wipes its in-memory key),
@@ -464,6 +469,11 @@ impl Cache {
     #[cfg(test)]
     pub(super) fn set_budget(&mut self, budget: u64) {
         self.budget = budget;
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_media_budget(&mut self, budget: u64) {
+        self.media_budget = budget;
     }
 
     #[cfg(test)]
@@ -530,7 +540,9 @@ impl Cache {
 
     fn is_empty(&self) -> Result<bool, CacheError> {
         let any: bool = self.conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM chats) OR EXISTS (SELECT 1 FROM messages)",
+            "SELECT EXISTS (SELECT 1 FROM chats)
+             OR EXISTS (SELECT 1 FROM messages)
+             OR EXISTS (SELECT 1 FROM media)",
             [],
             |r| r.get(0),
         )?;
@@ -1026,6 +1038,140 @@ fn trim_chat(tx: &Transaction<'_>, chat: ChatId, bytes: u64) -> Result<u64, Cach
     Ok(bytes.saturating_sub(freed))
 }
 
+// Media cache: validated, downscaled, re-encoded pictures with LRU eviction.
+impl Cache {
+    /// Returns the cached blob for `photo` if present and within
+    /// [`MAX_MEDIA_ROW_BYTES`], updating its LRU timestamp. Oversized or
+    /// non-blob rows are deleted without copying them into Rust memory.
+    pub fn get_media(&mut self, photo: PhotoId) -> Result<Option<Vec<u8>>, CacheError> {
+        let kind = photo_kind_code(photo.kind);
+        let row: Option<(Option<Vec<u8>>, i64)> = self
+            .conn
+            .query_row(
+                "SELECT CASE WHEN typeof(body) = 'blob' AND length(body) <= ?3 THEN body END, size
+                 FROM media WHERE kind = ?1 AND id = ?2",
+                params![kind, photo.id, media_row_limit()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((body, _)) = row else {
+            return Ok(None);
+        };
+        let Some(body) = body else {
+            let _ = self.delete_media(photo);
+            return Ok(None);
+        };
+        let tx = self.conn.transaction()?;
+        let clock: i64 = tx.query_row(
+            "UPDATE meta SET value = value + 1 WHERE key = 'clock' RETURNING value",
+            [],
+            |r| r.get(0),
+        )?;
+        tx.execute(
+            "UPDATE media SET last_access = ?3 WHERE kind = ?1 AND id = ?2",
+            params![kind, photo.id, clock],
+        )?;
+        tx.commit()?;
+        Ok(Some(body))
+    }
+
+    /// Stores a validated, re-encoded media blob and evicts least-recently-used
+    /// entries to stay within [`MAX_MEDIA_CACHE_BYTES`]. Blobs that are empty or
+    /// exceed [`MAX_MEDIA_ROW_BYTES`] are ignored.
+    pub fn put_media(&mut self, photo: PhotoId, blob: &[u8]) -> Result<(), CacheError> {
+        if blob.is_empty() || blob.len() > MAX_MEDIA_ROW_BYTES {
+            return Ok(());
+        }
+        let Ok(size) = i64::try_from(blob.len()) else {
+            return Ok(());
+        };
+        let kind = photo_kind_code(photo.kind);
+        let tx = self.conn.transaction()?;
+        let old: Option<i64> = tx
+            .query_row(
+                "SELECT size FROM media WHERE kind = ?1 AND id = ?2",
+                params![kind, photo.id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let clock: i64 = tx.query_row(
+            "UPDATE meta SET value = value + 1 WHERE key = 'clock' RETURNING value",
+            [],
+            |r| r.get(0),
+        )?;
+        tx.execute(
+            "INSERT OR REPLACE INTO media (kind, id, size, last_access, body)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![kind, photo.id, size, clock, blob],
+        )?;
+        let mut total = self
+            .media_bytes
+            .saturating_sub(to_u64(old.unwrap_or(0)))
+            .saturating_add(to_u64(size));
+        total = evict_media(&tx, total, self.media_budget, photo)?;
+        tx.commit()?;
+        self.media_bytes = total;
+        Ok(())
+    }
+
+    /// Removes a single media entry (e.g. a corrupt row).
+    pub fn delete_media(&mut self, photo: PhotoId) -> Result<(), CacheError> {
+        let kind = photo_kind_code(photo.kind);
+        let tx = self.conn.transaction()?;
+        let size: Option<i64> = tx
+            .query_row(
+                "DELETE FROM media WHERE kind = ?1 AND id = ?2 RETURNING size",
+                params![kind, photo.id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        tx.commit()?;
+        self.media_bytes = self.media_bytes.saturating_sub(to_u64(size.unwrap_or(0)));
+        Ok(())
+    }
+}
+
+/// Evicts oldest-accessed media rows (other than the entry just inserted) until
+/// `total <= budget`.
+fn evict_media(
+    tx: &Transaction<'_>,
+    mut total: u64,
+    budget: u64,
+    keep: PhotoId,
+) -> Result<u64, CacheError> {
+    if total <= budget {
+        return Ok(total);
+    }
+    let keep_kind = photo_kind_code(keep.kind);
+    let mut pick = tx.prepare_cached(
+        "SELECT kind, id, size FROM media
+         WHERE NOT (kind = ?1 AND id = ?2)
+         ORDER BY last_access ASC LIMIT 64",
+    )?;
+    let mut del = tx.prepare_cached("DELETE FROM media WHERE kind = ?1 AND id = ?2")?;
+    for _ in 0..MAX_EVICT_STEPS {
+        if total <= budget {
+            return Ok(total);
+        }
+        let victims: Vec<(i64, i64, i64)> = pick
+            .query_map(params![keep_kind, keep.id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        if victims.is_empty() {
+            break;
+        }
+        for (k, id, sz) in victims {
+            if total <= budget {
+                break;
+            }
+            del.execute(params![k, id])?;
+            total = total.saturating_sub(to_u64(sz));
+        }
+    }
+    Ok(total)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1043,5 +1189,55 @@ mod tests {
                 "{kind:?}"
             );
         }
+    }
+
+    #[test]
+    fn media_cache_puts_gets_evicts_lru_and_drops_oversized() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = CacheKey::generate().unwrap();
+        let mut cache = Cache::open(dir.path(), &key).unwrap();
+        cache.set_media_budget(100);
+
+        let a = PhotoId {
+            kind: PhotoKind::Photo,
+            id: 1,
+        };
+        let b = PhotoId {
+            kind: PhotoKind::Photo,
+            id: 2,
+        };
+        let c = PhotoId {
+            kind: PhotoKind::Document,
+            id: 1,
+        };
+        cache.put_media(a, &[1u8; 60]).unwrap();
+        cache.put_media(b, &[2u8; 40]).unwrap();
+        assert_eq!(cache.media_bytes(), 100);
+        // Touch `a` so `b` becomes least recently used.
+        assert_eq!(cache.get_media(a).unwrap(), Some(vec![1u8; 60]));
+        // Inserting `c` (40 bytes) must evict `b`, keeping `a` and `c`.
+        cache.put_media(c, &[3u8; 40]).unwrap();
+        assert_eq!(cache.get_media(b).unwrap(), None);
+        assert_eq!(cache.get_media(a).unwrap(), Some(vec![1u8; 60]));
+        assert_eq!(cache.get_media(c).unwrap(), Some(vec![3u8; 40]));
+        assert_eq!(cache.media_bytes(), 100);
+
+        // An unowned cache with media rows is Foreign.
+        assert_eq!(cache.bind(None).unwrap(), Binding::Foreign);
+
+        // Corrupt oversized row inserted directly into SQLite is dropped on read.
+        let big = vec![9u8; MAX_MEDIA_ROW_BYTES + 1];
+        let d = PhotoId {
+            kind: PhotoKind::Photo,
+            id: 99,
+        };
+        cache
+            .conn()
+            .execute(
+                "INSERT INTO media (kind, id, size, last_access, body) VALUES (0, 99, ?1, 999, ?2)",
+                params![i64::try_from(big.len()).unwrap(), big],
+            )
+            .unwrap();
+        assert_eq!(cache.get_media(d).unwrap(), None);
     }
 }

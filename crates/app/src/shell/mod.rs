@@ -10,6 +10,7 @@ mod folder_menu;
 mod nav;
 mod notification_events;
 mod onboarding;
+mod photo_viewer;
 mod session;
 pub(crate) mod shutdown;
 mod tabs;
@@ -263,6 +264,8 @@ impl Root {
         };
         if session.confirming_logout() {
             Some(&session.logout_focus)
+        } else if session.photo_viewer.is_some() {
+            Some(&session.photo_focus)
         } else {
             session.menu.as_ref().map(|_| &session.menu_focus)
         }

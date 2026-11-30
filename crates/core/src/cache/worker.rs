@@ -11,7 +11,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use super::census::Open;
 use super::{Binding, Cache, CacheError, CacheKey, EraseError};
-use crate::model::{ChatId, ChatSummary, Message, MsgId, ThreadKey};
+use crate::model::{ChatId, ChatSummary, Message, MsgId, PhotoId, ThreadKey};
 
 /// Commands queued to the worker.
 pub const CACHE_QUEUE: usize = 256;
@@ -65,6 +65,15 @@ pub(crate) enum CacheCmd {
         limit: u32,
         reply: Reply<Vec<Message>>,
     },
+    GetMedia {
+        photo: PhotoId,
+        reply: Reply<Option<Vec<u8>>>,
+    },
+    PutMedia {
+        photo: PhotoId,
+        blob: Vec<u8>,
+    },
+    DeleteMedia(PhotoId),
     /// Replies once every earlier command has been processed.
     Barrier(oneshot::Sender<()>),
     /// See [`Cache::bind`].
@@ -194,6 +203,10 @@ impl CacheHandle {
     /// Binds the cache to a verified account (see [`Cache::bind`]).
     pub async fn bind(&self, owner: Option<i64>) -> Result<Binding, WorkerError> {
         self.ask(|reply| CacheCmd::Bind { owner, reply }).await
+    }
+
+    pub async fn get_media(&self, photo: PhotoId) -> Result<Option<Vec<u8>>, WorkerError> {
+        self.ask(|reply| CacheCmd::GetMedia { photo, reply }).await
     }
 
     /// Waits until every command sent before this one has been processed.
@@ -383,6 +396,9 @@ fn handle(cache: &mut Cache, cmd: CacheCmd) {
             limit,
             reply,
         } => drop(reply.send(cache.after(thread, id, limit))),
+        CacheCmd::GetMedia { photo, reply } => drop(reply.send(cache.get_media(photo))),
+        CacheCmd::PutMedia { photo, blob } => drop(cache.put_media(photo, &blob)),
+        CacheCmd::DeleteMedia(photo) => drop(cache.delete_media(photo)),
         CacheCmd::Barrier(reply) => drop(reply.send(())),
         CacheCmd::Bind { owner, reply } => drop(reply.send(cache.bind(owner))),
         // Unreachable: `run` intercepts Erase. Report "not performed" if it ever arrives.

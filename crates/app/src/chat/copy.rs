@@ -151,6 +151,19 @@ pub(crate) const DISMISS_STRANDED: &str = "Dismiss stranded message";
 /// The disclosure button's name, by what it does.
 pub(crate) const EXPAND_TOPICS: &str = "Show topics";
 pub(crate) const COLLAPSE_TOPICS: &str = "Hide topics";
+/// Picture viewer and inline photo copy (Stage 4).
+pub(crate) const PHOTO: &str = "Photo";
+pub(crate) const PHOTO_VIEWER: &str = "Photo viewer";
+pub(crate) const CLOSE: &str = "Close";
+pub(crate) const CLOSE_PHOTO: &str = "Close photo viewer";
+pub(crate) const PHOTO_LOADING: &str = "Loading photo…";
+pub(crate) const PHOTO_LOADING_LABEL: &str = "Photo, loading";
+pub(crate) const PHOTO_SPOILER: &str = "Spoiler · Click to view";
+pub(crate) const PHOTO_SPOILER_LABEL: &str = "Hidden photo, activate to reveal";
+pub(crate) const PHOTO_VIEW_FULL: &str = "Photo, activate to view full size";
+pub(crate) const PHOTO_FAILED_RETRY: &str = "Couldn't load photo · Retry";
+pub(crate) const PHOTO_FAILED_LABEL: &str = "Couldn't load photo, activate to retry";
+pub(crate) const PHOTO_UNAVAILABLE: &str = "Photo unavailable";
 
 fn plural(n: u32, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })

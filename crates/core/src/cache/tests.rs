@@ -465,7 +465,7 @@ fn version_1_messages_are_dropped_on_upgrade() {
         .conn()
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 8);
+    assert_eq!(version, 9);
 }
 
 /// Version 2 → 3 drops the chat list; the upgrade then continues to
@@ -510,8 +510,37 @@ fn chat_lists_before_version_8_are_dropped_on_upgrade() {
             .conn()
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 8);
+        assert_eq!(version, 9);
     }
+}
+
+#[test]
+fn version_8_keeps_chats_and_messages_and_creates_media_table() {
+    let (_t, dir, key) = setup();
+    let c = user(1);
+    {
+        let mut db = Cache::open(&dir, &key).unwrap();
+        db.put_chats(&[summary(c, "c")]).unwrap();
+        db.put_messages(ThreadKey::whole(c), &[msg(c, 1, "kept")])
+            .unwrap();
+        db.conn()
+            .execute_batch("DROP TABLE media; PRAGMA user_version = 8;")
+            .unwrap();
+    }
+    let mut db = Cache::open(&dir, &key).unwrap();
+    assert_eq!(db.chats().unwrap().len(), 1);
+    assert_eq!(ids(&db.tail(ThreadKey::whole(c), 10).unwrap()), [1]);
+    let pid = crate::model::PhotoId {
+        kind: crate::model::PhotoKind::Photo,
+        id: 1,
+    };
+    db.put_media(pid, &[1, 2, 3]).unwrap();
+    assert_eq!(db.get_media(pid).unwrap(), Some(vec![1, 2, 3]));
+    let version: i64 = db
+        .conn()
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, 9);
 }
 
 #[test]

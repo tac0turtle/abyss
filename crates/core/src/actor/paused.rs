@@ -108,6 +108,13 @@ impl<B: Backend> Actor<B> {
             Command::SetPeerFolder { .. } | Command::EditChatFolder(_) => {
                 self.folder_write_refused().await;
             }
+            Command::LoadPhoto { photo, .. } => {
+                self.emit(Event::PhotoFailed {
+                    photo,
+                    error: UserError::Busy,
+                })
+                .await;
+            }
             // Nothing waits on these.
             _ => {}
         }

@@ -28,8 +28,8 @@ pub use seed::{MAX_CARRIED_PEERS, Seed, SessionSeed, SessionSnapshot};
 use crate::api::{CodeDelivery, CredentialError, NextDelivery, PasswordBuf};
 pub use crate::credentials::CredentialSlot;
 use crate::model::{
-    ChatFolder, ChatId, ChatKind, ChatSummary, FolderEdit, Message, MsgId, PeerFolder, ThreadKey,
-    TopicId, TopicOrder, TopicSnapshot, Visibility,
+    ChatFolder, ChatId, ChatKind, ChatSummary, FolderEdit, Message, MsgId, PeerFolder, PhotoId,
+    ThreadKey, TopicId, TopicOrder, TopicSnapshot, Visibility,
 };
 use crate::store::PostClosed;
 
@@ -598,6 +598,17 @@ pub trait Client: Send + Sync + 'static {
         &self,
         chats: &[ChatId],
     ) -> impl Future<Output = Result<Vec<ChatSummary>, BackendError>> + Send;
+
+    /// Downloads raw bytes for a viewable picture, bounded by
+    /// [`crate::media::MAX_DOWNLOAD_BYTES`]. Access hashes and file references
+    /// stay inside the backend; if a reference is absent or expired, the
+    /// backend refreshes `(chat, msg)` once to obtain it.
+    fn download_photo(
+        &self,
+        chat: ChatId,
+        msg: MsgId,
+        photo: PhotoId,
+    ) -> impl Future<Output = Result<Vec<u8>, BackendError>> + Send;
 
     /// The chats whose peer data (access hashes) core still needs: pending
     /// sends first, then open windows, then the retained dialogs in list

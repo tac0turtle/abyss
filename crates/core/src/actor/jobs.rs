@@ -16,9 +16,10 @@ use crate::backend::{
     TopicsPage, UpdateStream,
 };
 use crate::cache::CacheHandle;
+use crate::media::{DecodeError, PreparedImage};
 use crate::model::{
-    ChatFolder, ChatId, ChatSummary, FolderEdit, LocalId, Message, MsgId, PeerFolder, ThreadKey,
-    TopicId,
+    ChatFolder, ChatId, ChatSummary, FolderEdit, LocalId, Message, MsgId, PeerFolder, PhotoId,
+    ThreadKey, TopicId,
 };
 use crate::store::{BadgeSeq, ContinuityMark, FetchSeq, PageKind, TOPICS_PAGE, TopicsGen, ViewGen};
 
@@ -130,6 +131,11 @@ pub(super) enum Job {
         ids: Vec<TopicId>,
     },
     Folders(FolderJob),
+    DownloadPhoto {
+        chat: ChatId,
+        msg: MsgId,
+        photo: PhotoId,
+    },
 }
 
 /// Archive and chat folder calls (folders plan, parts B and C).
@@ -271,6 +277,20 @@ pub(super) enum Outcome {
         anchor: Option<MsgId>,
         messages: Option<Vec<Message>>,
     },
+    CachePhoto {
+        chat: ChatId,
+        msg: MsgId,
+        photo: PhotoId,
+        hit: super::media::CachePhotoHit,
+    },
+    PhotoDownload {
+        photo: PhotoId,
+        res: CallResult<Vec<u8>>,
+    },
+    PhotoDecoded {
+        photo: PhotoId,
+        res: Result<PreparedImage, DecodeError>,
+    },
     UpdatesEnded(StreamEnd),
 }
 
@@ -300,6 +320,9 @@ pub(super) enum TaskKind {
     /// An archive move or a folder change, by write id.
     FolderWrite(u64),
     CacheChats,
+    CachePhoto(PhotoId),
+    PhotoDownload(PhotoId),
+    DecodePhoto(PhotoId),
     Updates,
     /// A login call (task 6b), for panic handling.
     Auth(super::auth::AuthTag),
@@ -433,6 +456,11 @@ pub(super) fn job_future<C: Client>(
         }
         Job::TopicsById { call, ids } => topics_by_id(client, admitted, call, ids),
         Job::Folders(job) => folder_future(client, admitted, job),
+        Job::DownloadPhoto { chat, msg, photo } => {
+            let call = async move { client.download_photo(chat, msg, photo).await };
+            let fut = admitted.run(call, move |res| Outcome::PhotoDownload { photo, res });
+            (TaskKind::PhotoDownload(photo), Box::pin(fut))
+        }
     }
 }
 
