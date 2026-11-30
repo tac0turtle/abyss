@@ -24,7 +24,9 @@ jobs:
       - uses: actions/checkout@v4
       - run: rustup show
       # Release builds ship precompiled shaders, which need Xcode's Metal toolchain.
-      - run: xcodebuild -downloadComponent MetalToolchain
+      # Xcode 16 bundles it; Xcode 26+ ships it as a separate download.
+      - name: Ensure Metal toolchain
+        run: xcrun metal --version || xcodebuild -downloadComponent MetalToolchain
       - run: cargo build --release -p abyss --no-default-features
       - name: Fake backend must not be in the production feature graph
         run: |

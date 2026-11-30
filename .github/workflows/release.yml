@@ -35,8 +35,9 @@ jobs:
       - name: Show Rust toolchain
         run: rustup show
 
-      - name: Install Metal toolchain for precompiled shaders
-        run: xcodebuild -downloadComponent MetalToolchain
+      # Xcode 16 bundles the Metal toolchain; Xcode 26+ ships it as a separate download.
+      - name: Ensure Metal toolchain for precompiled shaders
+        run: xcrun metal --version || xcodebuild -downloadComponent MetalToolchain
 
       - name: Build and bundle abyss.app
         env:
