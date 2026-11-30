@@ -1,0 +1,115 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify tag matches Cargo.toml version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          pkg_version="$(cargo pkgid -p abyss)"
+          pkg_version="${pkg_version##*[#@]}"
+          if [[ "v${pkg_version}" != "${GITHUB_REF_NAME}" ]]; then
+            echo "Tag ${GITHUB_REF_NAME} does not match crates/app/Cargo.toml version ${pkg_version}" >&2
+            exit 1
+          fi
+
+      - name: Verify fake feature is excluded from production build
+        run: |
+          if cargo tree -p abyss --no-default-features -e features | grep -q 'abyss-core feature "fake"'; then
+            echo "fake feature leaked into production build" >&2
+            exit 1
+          fi
+
+      - name: Show Rust toolchain
+        run: rustup show
+
+      - name: Install Metal toolchain for precompiled shaders
+        run: xcodebuild -downloadComponent MetalToolchain
+
+      - name: Build and bundle abyss.app
+        env:
+          ABYSS_BUNDLE_PRECOMPILED_SHADERS: "1"
+        run: scripts/bundle.sh
+
+      - name: Package release artifacts
+        run: scripts/package.sh
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-arm64
+          path: target/release-artifacts/*
+          if-no-files-found: error
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: macos-arm64
+          path: dist
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          ver="${tag#v}"
+          notes="$(cat <<EOF
+          ## Install (macOS, Apple Silicon)
+
+          **One-line install script** (downloads the release archive, verifies SHA-256 and bundle signature, installs to \`/Applications/abyss.app\`):
+          \`\`\`sh
+          curl -fsSL https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/main/scripts/install.sh | bash
+          \`\`\`
+
+          **Homebrew**:
+          \`\`\`sh
+          brew tap ${GITHUB_REPOSITORY} https://github.com/${GITHUB_REPOSITORY}
+          brew install --cask --no-quarantine abyss
+          \`\`\`
+
+          **Manual DMG**: download \`abyss-${ver}-macos-arm64.dmg\` below and drag \`abyss.app\` into \`Applications\`.
+
+          > **Note on signing:** This prerelease is ad-hoc signed and not yet notarized with an Apple Developer ID. If you download the DMG in a browser, macOS Gatekeeper will quarantine it; run \`xattr -dr com.apple.quarantine /Applications/abyss.app\` before opening.
+
+          To sign in to Telegram you need your own \`api_id\` and \`api_hash\` from \`my.telegram.org\` — see [Connecting abyss to Telegram](https://github.com/${GITHUB_REPOSITORY}/blob/${tag}/docs/connecting.md).
+
+          ### Checksums
+          \`\`\`
+          $(cat dist/SHA256SUMS.txt)
+          \`\`\`
+          EOF
+          )"
+
+          extra_args=()
+          if [[ "$tag" == *-* ]]; then
+            extra_args+=(--prerelease)
+          fi
+
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" dist/* --clobber
+            gh release edit "$tag" --notes "$notes"
+          else
+            gh release create "$tag" dist/* \
+              --title "abyss ${tag}" \
+              --notes "$notes" \
+              "${extra_args[@]}"
+          fi
