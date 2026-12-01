@@ -1,6 +1,6 @@
 cask "abyss" do
   version "0.1.1"
-  sha256 :no_check
+  sha256 "55b693091608542a9ee6181b693c85b00153ab54a7e25ee9de30e77605fec451"
 
   url "https://github.com/tac0turtle/abyss/releases/download/v#{version}/abyss-#{version}-macos-arm64.zip"
   name "abyss"
