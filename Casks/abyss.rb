@@ -1,5 +1,5 @@
 cask "abyss" do
-  version "0.1.0"
+  version "0.1.1"
   sha256 :no_check
 
   url "https://github.com/tac0turtle/abyss/releases/download/v#{version}/abyss-#{version}-macos-arm64.zip"

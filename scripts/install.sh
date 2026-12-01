@@ -5,7 +5,7 @@
 #   curl -fsSL https://raw.githubusercontent.com/tac0turtle/abyss/main/scripts/install.sh | bash
 #
 # Specific version or custom directory:
-#   curl -fsSL https://raw.githubusercontent.com/tac0turtle/abyss/main/scripts/install.sh | bash -s -- --version v0.1.0
+#   curl -fsSL https://raw.githubusercontent.com/tac0turtle/abyss/main/scripts/install.sh | bash -s -- --version v0.1.1
 #   scripts/install.sh --dir "$HOME/Applications"
 #
 # Build and install from a local checkout (Apple Silicon or Intel):
